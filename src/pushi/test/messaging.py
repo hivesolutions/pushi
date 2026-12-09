@@ -38,6 +38,12 @@ except ImportError:
 
 from pushi.base import messaging
 
+try:
+    import cryptography.hazmat.primitives.serialization
+    import cryptography.hazmat.primitives.asymmetric.ec
+except ImportError:
+    cryptography = None
+
 
 class MessengerTest(unittest.TestCase):
     """
@@ -73,6 +79,7 @@ class MessengerTest(unittest.TestCase):
         self.assertEqual(messenger.app, None)
         self.assertIsInstance(messenger.logger, messaging._NullLogger)
         self.assertIsInstance(messenger._apn_handler, messaging._StandaloneAPNHandler)
+        self.assertEqual(messenger._apn_handler.provider_tokens, {})
         self.assertIsInstance(messenger._smtp_handler, messaging._StandaloneSMTPHandler)
         self.assertIsInstance(messenger._web_handler, messaging._StandaloneWebHandler)
         self.assertIsInstance(
@@ -197,6 +204,47 @@ class MessengerTest(unittest.TestCase):
         self.assertEqual(call_args[1]["tokens"], ["token123"])
         self.assertEqual(call_args[1]["message"], {"alert": "Hello"})
         self.assertEqual(call_args[1]["app"], self.mock_app)
+
+    @unittest.skipIf(cryptography == None, "cryptography library not available")
+    def test_send_apn_token(self):
+        """
+        Tests that send_apn sends through the standalone APN handler with
+        the token based authentication, caching the provider token.
+        """
+
+        # creates a new messenger so that the real (standalone) APN handler
+        # is used, generating the authentication key to sign the token with
+        messenger = messaging.Messenger()
+        private_key = cryptography.hazmat.primitives.asymmetric.ec.generate_private_key(
+            cryptography.hazmat.primitives.asymmetric.ec.SECP256R1()
+        )
+        auth_key = private_key.private_bytes(
+            encoding=cryptography.hazmat.primitives.serialization.Encoding.PEM,
+            format=cryptography.hazmat.primitives.serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=cryptography.hazmat.primitives.serialization.NoEncryption(),
+        ).decode("utf-8")
+
+        # mocks the HTTP/2 client so that no request reaches the provider API
+        mock_httpx = mock.MagicMock()
+        mock_httpx.Client.return_value.post.return_value.status_code = 200
+
+        with mock.patch.object(messaging.apn, "httpx", mock_httpx):
+            result = messenger.send_apn(
+                tokens=["token123"],
+                message={"alert": "Hello"},
+                auth_key=auth_key,
+                key_id="KEY123",
+                team_id="TEAM123",
+                topic="pt.hive.app",
+            )
+
+        # verifies the notification was sent with the provider token, which
+        # is cached in the standalone handler to be re-used
+        headers = mock_httpx.Client.return_value.post.call_args[1]["headers"]
+        token, _issued = messenger._apn_handler.provider_tokens[("TEAM123", "KEY123")]
+        self.assertEqual(result["tokens"], ["token123"])
+        self.assertEqual(headers["authorization"], "bearer %s" % token)
+        self.assertEqual(headers["apns-topic"], "pt.hive.app")
 
     def test_send_email(self):
         """

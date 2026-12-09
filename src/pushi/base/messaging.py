@@ -352,6 +352,7 @@ class _StandaloneAPNHandler(apn.APNHandler):
         self.name = "apn"
         self.logger = logger
         self.subs = {}
+        self.provider_tokens = {}
 
 
 class _StandaloneSMTPHandler(smtp.SMTPHandler):

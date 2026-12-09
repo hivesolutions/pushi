@@ -33,6 +33,7 @@ import json
 import time
 import base64
 import shutil
+import hashlib
 import binascii
 import tempfile
 
@@ -71,6 +72,11 @@ re-used before a new one is generated, note that Apple rejects
 tokens older than one hour and refuses refreshes more frequent than
 once every twenty minutes, so fifty minutes are used """
 
+PROVIDER_TOKENS = dict()
+""" The process wide cache of provider (JWT) tokens, shared by every
+handler (including the ones created for each direct send) so that a
+token is re-used while valid, instead of being refreshed per send """
+
 TIMEOUT = 30.0
 """ The timeout (in seconds) to be used in the requests sent to
 the APN provider API, avoids hanging forever on a stale connection """
@@ -98,7 +104,7 @@ class APNHandler(handler.Handler):
     def __init__(self, owner):
         handler.Handler.__init__(self, owner, name="apn")
         self.subs = {}
-        self.provider_tokens = {}
+        self.provider_tokens = PROVIDER_TOKENS
 
     def send(self, app_id, event, json_d, invalid={}):
         # tries to retrieve the appropriate message starting from
@@ -513,7 +519,8 @@ class APNHandler(handler.Handler):
         """
         Retrieves the provider (JWT) token to be used for the token
         based authentication against the APN provider API, re-using
-        the previously generated one while it's still valid.
+        the previously generated one while it's still valid (the cache
+        of tokens is shared by every handler of the process).
 
         The token is signed using ES256 with the authentication key,
         identified by the key identifier (`kid`) and issued by the team
@@ -533,9 +540,12 @@ class APNHandler(handler.Handler):
         """
 
         # tries to re-use the previously generated token for the key, as
-        # Apple refuses tokens that are refreshed too frequently
+        # Apple refuses tokens that are refreshed too frequently, note that
+        # the digest of the key is part of the cache key so that a token is
+        # only re-used for the same key that has signed it
         current = int(time.time())
-        cache_key = (team_id, key_id)
+        digest = hashlib.sha256(appier.legacy.bytes(auth_key)).hexdigest()
+        cache_key = (team_id, key_id, digest)
         provider_token = self.provider_tokens.get(cache_key, None)
         if provider_token and not force:
             token, issued = provider_token
@@ -567,7 +577,12 @@ class APNHandler(handler.Handler):
         )
         signature = binascii.unhexlify("%064x%064x" % (r, s))
 
-        # builds the final token and stores it for re-use
+        # removes the expired tokens from the cache, so that it does not
+        # grow without limit, then builds the final token and stores it
+        # for re-use
+        for key, value in list(self.provider_tokens.items()):
+            if current - value[1] >= TOKEN_TTL:
+                self.provider_tokens.pop(key, None)
         token = "%s.%s" % (signing_input, self._base64(signature))
         self.provider_tokens[cache_key] = (token, current)
         return token

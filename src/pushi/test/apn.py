@@ -556,8 +556,9 @@ class APNHandlerTest(unittest.TestCase):
 
     def test_send_h2_bad_device_token(self):
         """
-        Tests send_h2 removes the subscriptions of a token that the provider
-        API reports as invalid (400 BadDeviceToken).
+        Tests send_h2 keeps the subscriptions of a token that the provider
+        API reports as invalid (400 BadDeviceToken), as it may be caused by
+        an environment (sandbox or production) mismatch.
         """
 
         mock_httpx = self._mock_httpx([(400, {"reason": "BadDeviceToken"})])
@@ -566,7 +567,23 @@ class APNHandlerTest(unittest.TestCase):
         with mock.patch.object(apn, "httpx", mock_httpx):
             result = self.handler.send_h2(["token123"], "Hello")
 
-        self.handler.unsubscribes.assert_called_once_with("token123")
+        self.assertEqual(self.handler.unsubscribes.called, False)
+        self.assertEqual(result["tokens"], [])
+
+    def test_send_h2_device_token_not_for_topic(self):
+        """
+        Tests send_h2 keeps the subscriptions of a token that the provider
+        API reports as not matching the topic (400 DeviceTokenNotForTopic),
+        as it may be caused by a wrong topic configuration.
+        """
+
+        mock_httpx = self._mock_httpx([(400, {"reason": "DeviceTokenNotForTopic"})])
+        self.handler.unsubscribes = mock.MagicMock()
+
+        with mock.patch.object(apn, "httpx", mock_httpx):
+            result = self.handler.send_h2(["token123"], "Hello", topic="pt.hive.app")
+
+        self.assertEqual(self.handler.unsubscribes.called, False)
         self.assertEqual(result["tokens"], [])
 
     def test_send_h2_bad_request(self):

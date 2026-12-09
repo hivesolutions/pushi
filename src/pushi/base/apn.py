@@ -75,11 +75,6 @@ TIMEOUT = 30.0
 """ The timeout (in seconds) to be used in the requests sent to
 the APN provider API, avoids hanging forever on a stale connection """
 
-INVALID_REASONS = ("BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic")
-""" The set of reasons returned by the APN provider API for which
-the device token is considered to be no longer valid, meaning that
-its subscriptions should be removed """
-
 EXPIRED_REASONS = ("ExpiredProviderToken", "InvalidProviderToken")
 """ The set of reasons returned by the APN provider API for which
 the provider (JWT) token should be generated again """
@@ -400,7 +395,7 @@ class APNHandler(handler.Handler):
         Sends APN notifications to a set of device tokens using the
         HTTP/2 based APN provider API.
 
-        Device tokens reported by the provider API as no longer valid
+        Device tokens reported by the provider API as no longer active
         have their subscriptions removed, and a provider token reported
         as expired (or invalid) is generated again and the notification
         retried once.
@@ -496,10 +491,12 @@ class APNHandler(handler.Handler):
                         force = True
                         continue
 
-                    # in case the device token is no longer valid (eg: the
+                    # in case the device token is no longer active (eg: the
                     # app has been removed from the device) removes the
-                    # complete set of subscriptions associated with it
-                    if response.status_code == 410 or reason in INVALID_REASONS:
+                    # complete set of subscriptions associated with it, note
+                    # that a token rejected for the topic or the environment
+                    # is kept, as it may be caused by a wrong configuration
+                    if response.status_code == 410:
                         self.logger.info("APN token no longer valid: '%s'" % token)
                         try:
                             self.unsubscribes(token)

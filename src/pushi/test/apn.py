@@ -233,9 +233,10 @@ class APNHandlerTest(unittest.TestCase):
         self.handler.provider_token = mock.MagicMock(return_value="jwt")
 
         with mock.patch.object(apn, "httpx", mock.MagicMock()):
-            result = self.handler.send_to_tokens(
-                "token123", {"alert": "Hello"}, app=mock_app
-            )
+            with mock.patch.object(apn, "cryptography", mock.MagicMock()):
+                result = self.handler.send_to_tokens(
+                    "token123", {"alert": "Hello"}, app=mock_app
+                )
 
         # verifies the HTTP/2 send received the app configuration and an
         # authentication function bound to the app credentials

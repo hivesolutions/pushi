@@ -508,6 +508,21 @@ class APNHandlerTest(unittest.TestCase):
         self.assertEqual("apns-topic" in call_args[1]["headers"], False)
         self.assertEqual(mock_httpx.Client.call_args[1]["cert"], ("cer", "key"))
 
+    def test_send_h2_background(self):
+        """
+        Tests send_h2 sends a background (silent) notification with the
+        background push type and the low priority, as required by the API.
+        """
+
+        mock_httpx = self._mock_httpx([200])
+
+        with mock.patch.object(apn, "httpx", mock_httpx):
+            self.handler.send_h2(["token123"], {"aps": {"content-available": 1}})
+
+        headers = mock_httpx.Client.return_value.post.call_args[1]["headers"]
+        self.assertEqual(headers["apns-push-type"], "background")
+        self.assertEqual(headers["apns-priority"], "5")
+
     def test_send_h2_auth(self):
         """
         Tests send_h2 sends the provider token as a bearer authorization.
@@ -921,6 +936,32 @@ class APNHandlerTest(unittest.TestCase):
         payload = self.handler._payload(message)
 
         self.assertEqual(json.loads(payload.decode("utf-8")), message)
+
+    def test_background(self):
+        """
+        Tests _background identifies only the complete APN payloads that set
+        the content available flag without any alert, sound or badge.
+        """
+
+        self.assertEqual(
+            self.handler._background({"aps": {"content-available": 1}, "id": 1}), True
+        )
+        self.assertEqual(self.handler._background("Hello"), False)
+        self.assertEqual(self.handler._background({"alert": "Hello"}), False)
+        self.assertEqual(self.handler._background({"aps": "invalid"}), False)
+        self.assertEqual(
+            self.handler._background({"aps": {"content-available": 0}}), False
+        )
+        self.assertEqual(
+            self.handler._background(
+                {"aps": {"content-available": 1, "alert": "Hello"}}
+            ),
+            False,
+        )
+        self.assertEqual(
+            self.handler._background({"aps": {"content-available": 1, "badge": 1}}),
+            False,
+        )
 
     def test_reason(self):
         """

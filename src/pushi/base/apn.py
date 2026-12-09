@@ -433,10 +433,15 @@ class APNHandler(handler.Handler):
             invalid = dict()
 
         # resolves the host to be used according to the environment and
-        # builds both the payload and the base headers of the request
+        # builds both the payload and the base headers of the request, note
+        # that a background notification requires its own push type and
+        # a low priority (the high one is refused for it)
         host = SANDBOX_HOST if sandbox else HOST
         payload = self._payload(message)
-        headers = {"apns-push-type": "alert", "apns-priority": "10"}
+        if self._background(message):
+            headers = {"apns-push-type": "background", "apns-priority": "5"}
+        else:
+            headers = {"apns-push-type": "alert", "apns-priority": "10"}
         if topic:
             headers["apns-topic"] = topic
 
@@ -688,6 +693,25 @@ class APNHandler(handler.Handler):
         else:
             data = dict(aps=dict(alert=message, sound="default", badge=0))
         return appier.legacy.bytes(json.dumps(data))
+
+    def _background(self, message):
+        """
+        Determines if the provided message is a background (silent)
+        notification, a complete APN payload whose `aps` dictionary sets
+        the content available flag without any alert, sound or badge.
+
+        :type message: Dictionary/String
+        :param message: Notification message or complete APN payload.
+        :rtype: bool
+        :return: If the message is a background notification.
+        """
+
+        if not isinstance(message, dict):
+            return False
+        aps = message.get("aps", None)
+        if not isinstance(aps, dict) or not aps.get("content-available"):
+            return False
+        return not ("alert" in aps or "sound" in aps or "badge" in aps)
 
     def _reason(self, response):
         """

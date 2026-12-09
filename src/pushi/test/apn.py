@@ -181,6 +181,7 @@ class APNHandlerTest(unittest.TestCase):
         mock_app.apn_key = "key"
         mock_app.apn_cer = "cer"
         mock_app.apn_sandbox = True
+        mock_app.apn_auth_key = None
 
         result = self.handler.send_to_tokens([], {"alert": "Hello"}, app=mock_app)
 
@@ -264,15 +265,16 @@ class APNHandlerTest(unittest.TestCase):
         authentication is not defined.
         """
 
-        self.assertRaises(
-            RuntimeError,
-            self.handler.send_to_tokens,
-            ["token123"],
-            {"alert": "Hello"},
-            auth_key="auth_key",
-            team_id="TEAM123",
-            topic="pt.hive.app",
-        )
+        with self.assertRaises(RuntimeError) as context:
+            self.handler.send_to_tokens(
+                ["token123"],
+                {"alert": "Hello"},
+                auth_key="auth_key",
+                team_id="TEAM123",
+                topic="pt.hive.app",
+            )
+
+        self.assertEqual(str(context.exception), "No APN key id defined")
 
     def test_send_to_tokens_token_without_team_id(self):
         """
@@ -280,15 +282,16 @@ class APNHandlerTest(unittest.TestCase):
         authentication is not defined.
         """
 
-        self.assertRaises(
-            RuntimeError,
-            self.handler.send_to_tokens,
-            ["token123"],
-            {"alert": "Hello"},
-            auth_key="auth_key",
-            key_id="KEY123",
-            topic="pt.hive.app",
-        )
+        with self.assertRaises(RuntimeError) as context:
+            self.handler.send_to_tokens(
+                ["token123"],
+                {"alert": "Hello"},
+                auth_key="auth_key",
+                key_id="KEY123",
+                topic="pt.hive.app",
+            )
+
+        self.assertEqual(str(context.exception), "No APN team id defined")
 
     def test_send_to_tokens_token_without_topic(self):
         """
@@ -296,15 +299,16 @@ class APNHandlerTest(unittest.TestCase):
         authentication is not defined, as it's required by the API.
         """
 
-        self.assertRaises(
-            RuntimeError,
-            self.handler.send_to_tokens,
-            ["token123"],
-            {"alert": "Hello"},
-            auth_key="auth_key",
-            key_id="KEY123",
-            team_id="TEAM123",
-        )
+        with self.assertRaises(RuntimeError) as context:
+            self.handler.send_to_tokens(
+                ["token123"],
+                {"alert": "Hello"},
+                auth_key="auth_key",
+                key_id="KEY123",
+                team_id="TEAM123",
+            )
+
+        self.assertEqual(str(context.exception), "No APN topic defined")
 
     def test_send_to_tokens_token_without_httpx(self):
         """
@@ -408,6 +412,7 @@ class APNHandlerTest(unittest.TestCase):
             )
 
         self.assertEqual(os.path.exists(captured["paths"][0]), False)
+        self.assertEqual(os.path.exists(captured["paths"][1]), False)
 
     def test_send_to_tokens_certificate_legacy(self):
         """
@@ -627,14 +632,15 @@ class APNHandlerTest(unittest.TestCase):
         of an invalid token, carrying on with the remaining tokens.
         """
 
-        mock_httpx = self._mock_httpx([(410, {"reason": "Unregistered"})])
+        mock_httpx = self._mock_httpx([(410, {"reason": "Unregistered"}), 200])
         self.handler.unsubscribes = mock.MagicMock(side_effect=Exception("boom"))
 
         with mock.patch.object(apn, "httpx", mock_httpx):
-            result = self.handler.send_h2(["token123"], "Hello")
+            result = self.handler.send_h2(["token123", "token456"], "Hello")
 
+        self.handler.unsubscribes.assert_called_once_with("token123")
         self.assertEqual(result["success"], True)
-        self.assertEqual(result["tokens"], [])
+        self.assertEqual(result["tokens"], ["token456"])
 
     def test_send_h2_expired_provider_token(self):
         """
@@ -642,15 +648,27 @@ class APNHandlerTest(unittest.TestCase):
         the provider API reports the token as expired.
         """
 
-        mock_httpx = self._mock_httpx([(403, {"reason": "ExpiredProviderToken"}), 200])
+        # captures the authorization header at the time of each request, as
+        # the same headers map is re-used (updated) for the retry
+        authorizations = []
+        responses = [
+            self._response(403, {"reason": "ExpiredProviderToken"}),
+            self._response(200),
+        ]
+
+        def post(url, content=None, headers=None):
+            authorizations.append(headers["authorization"])
+            return responses.pop(0)
+
+        mock_httpx = mock.MagicMock()
+        mock_httpx.Client.return_value.post.side_effect = post
         auth = mock.MagicMock(side_effect=lambda force=False: "new" if force else "old")
         self.handler.unsubscribes = mock.MagicMock()
 
         with mock.patch.object(apn, "httpx", mock_httpx):
             result = self.handler.send_h2(["token123"], "Hello", auth=auth)
 
-        client = mock_httpx.Client.return_value
-        self.assertEqual(client.post.call_count, 2)
+        self.assertEqual(authorizations, ["bearer old", "bearer new"])
         self.assertEqual(
             auth.call_args_list, [mock.call(force=False), mock.call(force=True)]
         )

@@ -277,6 +277,16 @@ class State(appier.Mongo):
                     "Problem unsubscribing '%s' from '%s' on disconnect - %s"
                     % (socket_id, channel, appier.legacy.UNICODE(exception))
                 )
+
+                # removes the socket from the sockets of the channel and its
+                # channel data, so that no message is sent to the (no longer
+                # existing) socket, as it would fail the sending to the channel
+                sockets = state.channel_sockets.get(channel, [])
+                if socket_id in sockets:
+                    sockets.remove(socket_id)
+                channel_socket = (channel, socket_id)
+                if channel_socket in state.channel_socket_data:
+                    del state.channel_socket_data[channel_socket]
         if socket_id in state.socket_channels:
             del state.socket_channels[socket_id]
 
@@ -809,6 +819,11 @@ class State(appier.Mongo):
         # and if that's not the case returns an invalid value immediately
         # as no eligibility test is possible for other channels
         if not channel.startswith("peer-"):
+            return False
+
+        # in case the channel is not a valid (generated) peer channel, with
+        # both the base and the peers parts, the socket is not eligible
+        if not ":" in channel:
             return False
 
         # splits the channel into the base and tail parts and then extracts

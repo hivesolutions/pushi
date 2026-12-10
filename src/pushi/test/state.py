@@ -84,12 +84,12 @@ class StateTest(unittest.TestCase):
 
     def test_disconnect_error(self):
         """
-        Tests that a failure unsubscribing a channel on disconnect is logged
-        and does not prevent the socket from being unsubscribed from the
-        remaining channels (leaking it in the state).
+        Tests that a failure unsubscribing a channel on disconnect is logged,
+        removing the socket from the failed channel (so that no message is
+        sent to it) and from the remaining channels (leaking it in the state).
         """
 
-        self._subscribe("first")
+        self._subscribe("presence-first", channel_data=dict(user_id="user"))
         self._subscribe("second")
 
         # makes the unsubscription of the first channel fail while running
@@ -97,7 +97,7 @@ class StateTest(unittest.TestCase):
         unsubscribe = self.state.unsubscribe
 
         def _unsubscribe(connection, app_key, socket_id, channel):
-            if channel == "first":
+            if channel == "presence-first":
                 raise RuntimeError("Unsubscribe failure")
             unsubscribe(connection, app_key, socket_id, channel)
 
@@ -105,11 +105,28 @@ class StateTest(unittest.TestCase):
             self.state.disconnect(self.connection, "app_key", "socket")
 
         self.assertNotIn("socket", self.app_state.socket_channels)
+        self.assertEqual(self.app_state.channel_sockets["presence-first"], [])
         self.assertEqual(self.app_state.channel_sockets["second"], [])
+        self.assertEqual(self.app_state.channel_socket_data, {})
         self.assertEqual(self.state.app.logger.warning.call_count, 1)
         self.assertIn(
             "Unsubscribe failure", self.state.app.logger.warning.call_args[0][0]
         )
+
+    def test_disconnect_peer(self):
+        """
+        Tests that disconnecting a socket subscribed to a channel with the
+        peer prefix, but not a generated peer channel, cleans it up as any
+        other channel (no failure on the eligibility verification).
+        """
+
+        self._subscribe("peer-room")
+
+        self.state.disconnect(self.connection, "app_key", "socket")
+
+        self.assertNotIn("socket", self.app_state.socket_channels)
+        self.assertEqual(self.app_state.channel_sockets["peer-room"], [])
+        self.assertEqual(self.state.app.logger.warning.called, False)
 
     def test_disconnect_no_app(self):
         """
@@ -182,6 +199,29 @@ class StateTest(unittest.TestCase):
 
         self.assertEqual(self.app_state.socket_channels["socket"], ["global"])
         self.assertEqual(self.app_state.channel_socket_data, {})
+
+    def test_is_eligible(self):
+        """
+        Tests that a socket is eligible for the peer channels of the users
+        of its presence channels, and that invalid peer channels are not.
+        """
+
+        self._subscribe("presence-room", channel_data=dict(user_id="user"))
+
+        self.assertEqual(
+            self.state.is_eligible("app_key", "socket", "peer-room:other&user"), True
+        )
+        self.assertEqual(
+            self.state.is_eligible("app_key", "socket", "peer-room:other&another"),
+            False,
+        )
+        self.assertEqual(
+            self.state.is_eligible("app_key", "other", "peer-room:other&user"), False
+        )
+        self.assertEqual(
+            self.state.is_eligible("app_key", "socket", "peer-room"), False
+        )
+        self.assertEqual(self.state.is_eligible("app_key", "socket", "global"), False)
 
     def test_verify(self):
         """

@@ -89,6 +89,7 @@ class PushiConnection(netius.servers.WSConnection):
         self.count = 0
         self.remote_ip = None
         self.buffer_s = 0
+        self.handshake_s = 0
         self.rate_start = 0
         self.rate_count = 0
 
@@ -105,9 +106,12 @@ class PushiConnection(netius.servers.WSConnection):
     def do_handshake(self):
         # runs the handshake and then re-calculates the size of the buffer,
         # as the handshake replaces the buffer with the data that remains
-        # after the handshake request (at most one value)
+        # after the handshake request (at most one value), keeping the size
+        # of the handshake request (to be verified against its limit)
+        buffer_s = self.buffer_s
         netius.servers.WSConnection.do_handshake(self)
         self.buffer_s = sum(len(value) for value in self.buffer_l)
+        self.handshake_s = buffer_s - self.buffer_s
 
     def send_pushi(self, json_d):
         data = json.dumps(json_d)
@@ -274,16 +278,26 @@ class PushiServer(netius.servers.WSServer):
 
     def on_handshake(self, connection):
         netius.servers.WSServer.on_handshake(self, connection)
+
+        # verifies that the handshake request is within its limit, as the
+        # limit of the buffered data only covers an incomplete handshake
+        # (the request may be completed by a read that exceeds the limit)
+        if self.max_handshake and connection.handshake_s > self.max_handshake:
+            self.debug("Handshake limit reached for '%s'" % connection.socket_id)
+            connection.close()
+            return
+
         connection.load_app()
 
         # verifies that the app is not over its limit of connections, in
         # case it is the app key is unset (connection is not accounted for
-        # the app) and the connection is closed after sending the error
+        # the app) before sending the error, as sending it may close the
+        # connection (releasing it), and the connection is then closed
         app_count = self.app_key_count.get(connection.app_key, 0)
         if self.max_connections_app and app_count >= self.max_connections_app:
             self.debug("Connection limit reached for '%s'" % connection.app_key)
-            connection.send_error("Connection limit reached for the app")
             connection.app_key = None
+            connection.send_error("Connection limit reached for the app")
             connection.close(flush=True)
             return
         self.app_key_count[connection.app_key] = app_count + 1

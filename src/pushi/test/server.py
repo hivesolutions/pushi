@@ -94,7 +94,7 @@ class PushiConnectionTest(unittest.TestCase):
         """
         Tests that the size of the buffered data only accounts the data
         remaining after the handshake, and that it's kept while the
-        handshake is incomplete.
+        handshake is incomplete, the size of the request being kept.
         """
 
         self.connection.add_buffer(b"GET /app/key HTTP/1.1\r\nHost: localhost")
@@ -108,6 +108,7 @@ class PushiConnectionTest(unittest.TestCase):
         self.assertEqual(self.connection.path, "/app/key")
         self.assertEqual(self.connection.buffer_l, [b"remaining"])
         self.assertEqual(self.connection.buffer_s, 9)
+        self.assertEqual(self.connection.handshake_s, 42)
 
     def test_send_error(self):
         """
@@ -501,6 +502,59 @@ class PushiServerTest(unittest.TestCase):
         self.assertEqual(self.server.app_key_count, {self.app_key: 1})
         self.server.on_connection_d(first)
         self.assertEqual(self.server.app_key_count, {})
+
+    def test_on_handshake_limit_error(self):
+        """
+        Tests that a connection over the app limit, closed when sent the
+        error (eg: not reading its output), is not released from the app
+        counter, as it was never accounted for the app.
+        """
+
+        self.server.max_connections_app = 1
+        self.server.max_message = 100
+
+        first = self._connection()
+        self._establish(first)
+
+        # makes the closing of the second connection release it (as netius
+        # does), with its output unread so that the error closes it
+        second = self._connection()
+        closed = []
+
+        def close(*args, **kwargs):
+            if closed:
+                return
+            closed.append(True)
+            self.server.on_connection_d(second)
+
+        second.close = close
+        second.pending_s = 1000
+        self._establish(second)
+
+        self.assertEqual(closed, [True])
+        self.assertEqual(second.app_key, None)
+        self.assertEqual(self.server.app_key_count, {self.app_key: 1})
+
+    def test_on_handshake_size(self):
+        """
+        Tests that a connection whose handshake request is over the limit
+        is closed before loading the app, even when the request was completed
+        by a single read (never buffered over the limit).
+        """
+
+        self.server.max_handshake = 100
+
+        connection = self._connection()
+        self.server.on_connection_c(connection)
+        connection.handshake = True
+        connection.handshake_s = 101
+        connection.path = "/app/" + self.app_key
+        self.server.on_handshake(connection)
+
+        self.assertEqual(connection.close.call_count, 1)
+        self.assertEqual(connection.app_key, None)
+        self.assertEqual(self.server.app_key_count, {})
+        self.assertEqual(self._frames(connection), [])
 
     def test_on_handshake_invalid(self):
         """

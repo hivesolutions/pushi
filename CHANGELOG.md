@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* Image built on Python 3.15 (Alpine), up to date and about three times lighter
 
 ### Fixed
 

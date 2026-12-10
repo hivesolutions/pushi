@@ -63,10 +63,56 @@ class PushiConnectionTest(unittest.TestCase):
         )
         self.connection.send_ws = mock.MagicMock()
 
+    def test_add_buffer(self):
+        """
+        Tests that the size of the buffered data is accounted as the
+        data is added to the buffer.
+        """
+
+        self.connection.add_buffer(b"GET / HTTP/1.1")
+        self.connection.add_buffer(b"\r\n")
+
+        self.assertEqual(self.connection.buffer_l, [b"GET / HTTP/1.1", b"\r\n"])
+        self.assertEqual(self.connection.buffer_s, 16)
+
+    def test_get_buffer(self):
+        """
+        Tests that the size of the buffered data is reset only when the
+        buffer is retrieved for deletion.
+        """
+
+        self.connection.add_buffer(b"abc")
+        self.connection.add_buffer(b"def")
+
+        self.assertEqual(self.connection.get_buffer(delete=False), b"abcdef")
+        self.assertEqual(self.connection.buffer_s, 6)
+        self.assertEqual(self.connection.get_buffer(), b"abcdef")
+        self.assertEqual(self.connection.buffer_s, 0)
+        self.assertEqual(self.connection.get_buffer(), b"")
+
+    def test_do_handshake(self):
+        """
+        Tests that the size of the buffered data only accounts the data
+        remaining after the handshake, and that it's kept while the
+        handshake is incomplete.
+        """
+
+        self.connection.add_buffer(b"GET /app/key HTTP/1.1\r\nHost: localhost")
+        self.assertRaises(netius.DataError, self.connection.do_handshake)
+        self.assertEqual(self.connection.buffer_s, 38)
+
+        self.connection.add_buffer(b"\r\n\r\nremaining")
+        self.connection.do_handshake()
+
+        self.assertEqual(self.connection.handshake, True)
+        self.assertEqual(self.connection.path, "/app/key")
+        self.assertEqual(self.connection.buffer_l, [b"remaining"])
+        self.assertEqual(self.connection.buffer_s, 9)
+
     def test_send_error(self):
         """
-        Tests that an error is sent as a Pusher error event, without
-        a channel in case none is provided.
+        Tests that an error is sent as a Pusher error event, with an empty
+        channel in case none is provided (as clients read it for every event).
         """
 
         self.connection.send_error("Message rate limit exceeded")
@@ -76,21 +122,48 @@ class PushiConnectionTest(unittest.TestCase):
         self.assertEqual(
             json.loads(json_d["data"]), dict(message="Message rate limit exceeded")
         )
-        self.assertNotIn("channel", json_d)
+        self.assertEqual(json_d["channel"], "")
         self.assertEqual(self.connection.count, 1)
         self.assertEqual(self.server.count, 1)
 
     def test_send_error_channel(self):
         """
         Tests that an error related with a channel includes it, so that
-        the client is able to associate the error with the channel.
+        the client is able to associate the error with the channel, and
+        that a non string channel is replaced by an empty one.
         """
 
         self.connection.send_error("Channel limit exceeded", channel="global")
+        self.connection.send_error("Message rate limit exceeded", channel=dict())
 
-        json_d = json.loads(self.connection.send_ws.call_args[0][0])
-        self.assertEqual(json_d["event"], "pusher:error")
-        self.assertEqual(json_d["channel"], "global")
+        frames = [
+            json.loads(call[0][0]) for call in self.connection.send_ws.call_args_list
+        ]
+        self.assertEqual(frames[0]["channel"], "global")
+        self.assertEqual(frames[1]["channel"], "")
+
+    def test_send_error_pending(self):
+        """
+        Tests that a connection leaving more output unread than the message
+        limit is closed instead of being sent more errors.
+        """
+
+        self.server.max_message = 100
+        self.connection.close = mock.MagicMock()
+
+        self.connection.pending_s = 100
+        self.connection.send_error("Invalid or missing event")
+        self.assertEqual(self.connection.send_ws.call_count, 1)
+        self.assertEqual(self.connection.close.called, False)
+
+        self.connection.pending_s = 101
+        self.connection.send_error("Invalid or missing event")
+        self.assertEqual(self.connection.send_ws.call_count, 1)
+        self.assertEqual(self.connection.close.call_count, 1)
+
+        self.server.max_message = 0
+        self.connection.send_error("Invalid or missing event")
+        self.assertEqual(self.connection.send_ws.call_count, 2)
 
     def test_check_rate_limit(self):
         """
@@ -160,9 +233,10 @@ class PushiServerTest(unittest.TestCase):
         self.assertEqual(self.server.max_connections_app, 0)
         self.assertEqual(self.server.max_connections_ip, 0)
         self.assertEqual(self.server.max_message, 65536)
+        self.assertEqual(self.server.max_handshake, 16384)
         self.assertEqual(self.server.max_name, 200)
         self.assertEqual(self.server.max_channels, 1000)
-        self.assertEqual(self.server.rate_limit, 600)
+        self.assertEqual(self.server.rate_limit, 0)
         self.assertEqual(self.server.rate_window, 60)
         self.assertEqual(self.server.ip_count, {})
         self.assertEqual(self.server.app_key_count, {})
@@ -177,78 +251,97 @@ class PushiServerTest(unittest.TestCase):
 
         self.assertEqual(_server.max_connections_ip, 5)
 
-    def test_on_connection_c(self):
+    def test_on_socket_c(self):
         """
-        Tests that an accepted connection is tracked by the server and
-        that the connect event is triggered.
+        Tests that a socket within the limits is handled by the base server,
+        which creates the connection for it.
         """
 
-        on_connect = mock.MagicMock(oneshot=False)
-        self.server.bind("connect", on_connect)
+        socket_c = mock.MagicMock()
 
-        connection = self._connection()
-        self.server.on_connection_c(connection)
+        with mock.patch.object(netius.servers.WSServer, "on_socket_c") as on_socket_c:
+            self.server.on_socket_c(socket_c, ("127.0.0.1", 8080))
 
-        self.assertEqual(self.server.sockets, {connection.socket_id: connection})
-        self.assertEqual(self.server.ip_count, {"127.0.0.1": 1})
-        self.assertEqual(connection.remote_ip, "127.0.0.1")
-        self.assertEqual(connection.close.called, False)
-        self.assertEqual(on_connect.call_count, 1)
+        on_socket_c.assert_called_once_with(self.server, socket_c, ("127.0.0.1", 8080))
+        self.assertEqual(socket_c.close.called, False)
 
-    def test_on_connection_c_limit(self):
+    def test_on_socket_c_limit(self):
         """
-        Tests that a connection over the global limit is closed without
-        being tracked and without triggering the connect event.
+        Tests that a socket over the global limit is closed before any
+        connection is created for it, leaving the counters untouched.
         """
 
         self.server.max_connections = 1
-        on_connect = mock.MagicMock(oneshot=False)
-        self.server.bind("connect", on_connect)
+        self.server.on_connection_c(self._connection())
+        socket_c = mock.MagicMock()
 
-        first = self._connection()
-        second = self._connection(("127.0.0.2", 8080))
-        self.server.on_connection_c(first)
-        self.server.on_connection_c(second)
+        with mock.patch.object(netius.servers.WSServer, "on_socket_c") as on_socket_c:
+            self.server.on_socket_c(socket_c, ("127.0.0.2", 8080))
 
-        self.assertEqual(second.close.call_count, 1)
-        self.assertEqual(second.remote_ip, None)
-        self.assertEqual(self.server.sockets, {first.socket_id: first})
+        self.assertEqual(on_socket_c.called, False)
+        self.assertEqual(socket_c.close.call_count, 1)
+        self.assertEqual(len(self.server.sockets), 1)
         self.assertEqual(self.server.ip_count, {"127.0.0.1": 1})
-        self.assertEqual(on_connect.call_count, 1)
 
-    def test_on_connection_c_limit_ip(self):
+    def test_on_socket_c_limit_ip(self):
         """
-        Tests that a connection over the remote address limit is closed
-        while connections from other addresses are still accepted.
+        Tests that the sockets over the remote address limit are closed,
+        however many times they are refused, while sockets from other
+        addresses are still accepted.
         """
 
         self.server.max_connections_ip = 1
+        self.server.on_connection_c(self._connection())
 
-        first = self._connection()
-        second = self._connection()
-        third = self._connection(("127.0.0.2", 8080))
-        for connection in (first, second, third):
-            self.server.on_connection_c(connection)
+        with mock.patch.object(netius.servers.WSServer, "on_socket_c") as on_socket_c:
+            sockets = [mock.MagicMock() for _index in range(3)]
+            for socket_c in sockets:
+                self.server.on_socket_c(socket_c, ("127.0.0.1", 8080))
+            other = mock.MagicMock()
+            self.server.on_socket_c(other, ("127.0.0.2", 8080))
 
-        self.assertEqual(first.close.called, False)
-        self.assertEqual(second.close.call_count, 1)
-        self.assertEqual(third.close.called, False)
-        self.assertEqual(self.server.ip_count, {"127.0.0.1": 1, "127.0.0.2": 1})
+        self.assertEqual([socket_c.close.call_count for socket_c in sockets], [1] * 3)
+        self.assertEqual(other.close.called, False)
+        on_socket_c.assert_called_once_with(self.server, other, ("127.0.0.2", 8080))
+        self.assertEqual(self.server.ip_count, {"127.0.0.1": 1})
 
-    def test_on_connection_c_unlimited(self):
+    def test_on_socket_c_unlimited(self):
         """
-        Tests that no connection is refused when the limits are disabled.
+        Tests that no socket is refused when the limits are disabled.
         """
 
         self.server.max_connections = 0
         self.server.max_connections_ip = 0
+        for _index in range(5):
+            self.server.on_connection_c(self._connection())
+        socket_c = mock.MagicMock()
 
-        connections = [self._connection() for _index in range(5)]
-        for connection in connections:
-            self.server.on_connection_c(connection)
+        with mock.patch.object(netius.servers.WSServer, "on_socket_c") as on_socket_c:
+            self.server.on_socket_c(socket_c, ("127.0.0.1", 8080))
 
-        self.assertEqual(len(self.server.sockets), 5)
-        self.assertEqual(self.server.ip_count, {"127.0.0.1": 5})
+        self.assertEqual(on_socket_c.call_count, 1)
+        self.assertEqual(socket_c.close.called, False)
+
+    def test_on_connection_c(self):
+        """
+        Tests that a new connection is tracked by the server and that the
+        connect event is triggered.
+        """
+
+        on_connect = mock.MagicMock(oneshot=False)
+        self.server.bind("connect", on_connect)
+
+        first = self._connection()
+        second = self._connection()
+        self.server.on_connection_c(first)
+        self.server.on_connection_c(second)
+
+        self.assertEqual(
+            self.server.sockets, {first.socket_id: first, second.socket_id: second}
+        )
+        self.assertEqual(self.server.ip_count, {"127.0.0.1": 2})
+        self.assertEqual(first.remote_ip, "127.0.0.1")
+        self.assertEqual(on_connect.call_count, 2)
 
     def test_on_connection_c_no_address(self):
         """
@@ -281,43 +374,13 @@ class PushiServerTest(unittest.TestCase):
         self.assertEqual(on_disconnect.call_count, 1)
         self.assertEqual(on_disconnect.call_args[1]["app_key"], self.app_key)
 
-    def test_on_connection_d_refused(self):
-        """
-        Tests that the closing of a refused connection does not release
-        the counters of the accepted connections, which would allow any
-        client to bypass the limit by repeatedly opening connections.
-        """
-
-        self.server.max_connections_ip = 1
-        on_disconnect = mock.MagicMock(oneshot=False)
-        self.server.bind("disconnect", on_disconnect)
-
-        # opens an accepted connection and then a refused one, notice that
-        # netius calls the disconnect handler when the refused one is closed
-        accepted = self._connection()
-        self.server.on_connection_c(accepted)
-        for _index in range(3):
-            refused = self._connection()
-            self.server.on_connection_c(refused)
-            self.server.on_connection_d(refused)
-
-        # verifies that the accepted connection is still accounted and
-        # that a new connection from the same address is still refused
-        self.assertEqual(self.server.ip_count, {"127.0.0.1": 1})
-        self.assertEqual(self.server.sockets, {accepted.socket_id: accepted})
-        self.assertEqual(on_disconnect.called, False)
-
-        connection = self._connection()
-        self.server.on_connection_c(connection)
-        self.assertEqual(connection.close.call_count, 1)
-
     def test_on_data_buffer(self):
         """
-        Tests that a connection buffering more data than the limit while
-        waiting for the handshake is closed.
+        Tests that a connection buffering more data than the handshake limit
+        while waiting for the handshake is closed.
         """
 
-        self.server.max_message = 100
+        self.server.max_handshake = 100
 
         connection = self._connection()
         self.server.on_connection_c(connection)
@@ -376,15 +439,21 @@ class PushiServerTest(unittest.TestCase):
     def test_on_data_unlimited(self):
         """
         Tests that no connection is closed because of the buffered data
-        when the message size limit is disabled.
+        when the handshake and message size limits are disabled.
         """
 
+        self.server.max_handshake = 0
         self.server.max_message = 0
 
         connection = self._connection()
         self.server.on_connection_c(connection)
         self.server.on_data(connection, b"a" * 200000)
+        self.assertEqual(connection.close.called, False)
 
+        connection = self._connection()
+        self._establish(connection)
+        frame = netius.common.encode_ws(b"a" * 200000, mask=True)
+        self.server.on_data(connection, frame[:100000])
         self.assertEqual(connection.close.called, False)
 
     def test_on_handshake(self):
@@ -520,7 +589,8 @@ class PushiServerTest(unittest.TestCase):
 
     def test_on_data_ws_rate(self):
         """
-        Tests that the messages over the rate limit are dropped with an error.
+        Tests that the messages over the rate limit are dropped, sending the
+        error (with the channel of the message) only for the first one.
         """
 
         self.server.rate_limit = 2
@@ -528,13 +598,49 @@ class PushiServerTest(unittest.TestCase):
 
         connection = self._connection()
         self._establish(connection)
-        for _index in range(3):
-            self.server.on_data_ws(connection, b'{"event": "message"}')
+        for _index in range(5):
+            self.server.on_data_ws(
+                connection, b'{"event": "message", "channel": "global", "data": 1}'
+            )
 
         self.assertEqual(self.server.handle_event.call_count, 2)
+        errors = [
+            frame
+            for frame in self._frames(connection)
+            if frame["event"] == "pusher:error"
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["channel"], "global")
         self.assertEqual(
-            self._errors(connection), [dict(message="Message rate limit exceeded")]
+            json.loads(errors[0]["data"]), dict(message="Message rate limit exceeded")
         )
+
+    def test_on_data_ws_rate_subscription(self):
+        """
+        Tests that the (un)subscription messages are not accounted in the
+        rate limit (eg: re-subscription of the channels on reconnect).
+        """
+
+        self.server.rate_limit = 2
+        self.server.handle_pusher_subscribe = mock.MagicMock()
+        self.server.handle_pusher_unsubscribe = mock.MagicMock()
+
+        connection = self._connection()
+        self._establish(connection)
+        for _index in range(5):
+            self.server.on_data_ws(
+                connection,
+                b'{"event": "pusher:subscribe", "data": {"channel": "global"}}',
+            )
+            self.server.on_data_ws(
+                connection,
+                b'{"event": "pusher:unsubscribe", "data": {"channel": "global"}}',
+            )
+
+        self.assertEqual(self.server.handle_pusher_subscribe.call_count, 5)
+        self.assertEqual(self.server.handle_pusher_unsubscribe.call_count, 5)
+        self.assertEqual(connection.rate_count, 0)
+        self.assertEqual(self._errors(connection), [])
 
     def test_on_data_ws_invalid(self):
         """
@@ -591,6 +697,26 @@ class PushiServerTest(unittest.TestCase):
             self._errors(connection),
             [dict(message="Event name length limit exceeded")],
         )
+
+    def test_on_data_ws_ascii(self):
+        """
+        Tests that a non ASCII event name is handled as a client event,
+        without looking up a handler method for it (as such attribute
+        names fail in Python 2).
+        """
+
+        self.server.handle_event = mock.MagicMock()
+
+        connection = self._connection()
+        self._establish(connection)
+        with mock.patch("pushi.net.server.hasattr", create=True) as mock_hasattr:
+            self.server.on_data_ws(
+                connection,
+                b'{"event": "\\u00e9vent", "channel": "global", "data": 1}',
+            )
+
+        self.assertEqual(mock_hasattr.called, False)
+        self.assertEqual(self.server.handle_event.call_count, 1)
 
     def test_handle_pusher_subscribe(self):
         """

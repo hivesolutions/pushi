@@ -436,16 +436,20 @@ class PushiServer(netius.servers.WSServer):
         if not self.validate_channel(connection, channel):
             return
 
-        self.trigger(
-            "unsubscribe",
-            connection=connection,
-            app_key=connection.app_key,
-            socket_id=connection.socket_id,
-            channel=channel,
-        )
-
-        if channel in connection.channels:
-            connection.channels.remove(channel)
+        # unsubscribes the channel, releasing it from the channels subscribed
+        # by the connection even when refused, as the channel may have been
+        # left already (eg: through the alias of a personal channel)
+        try:
+            self.trigger(
+                "unsubscribe",
+                connection=connection,
+                app_key=connection.app_key,
+                socket_id=connection.socket_id,
+                channel=channel,
+            )
+        finally:
+            if channel in connection.channels:
+                connection.channels.remove(channel)
 
         if not self.state:
             return

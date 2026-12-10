@@ -1035,6 +1035,44 @@ class PushiServerTest(unittest.TestCase):
             self._errors(connection), [dict(message="Invalid or missing channel")]
         )
 
+    def test_handle_pusher_unsubscribe_refused(self):
+        """
+        Tests that a refused unsubscription (eg: of a channel already left
+        through the alias of a personal channel) still releases the channel
+        from the ones subscribed by the connection, answering the error.
+        """
+
+        self.server.max_channels = 1
+
+        connection = self._connection()
+        self._establish(connection)
+        self.server.handle_pusher_subscribe(
+            connection, dict(data=dict(channel="global"))
+        )
+        self.server.bind(
+            "unsubscribe",
+            mock.MagicMock(
+                side_effect=RuntimeError("Not subscribed/eligible to channel"),
+                oneshot=False,
+            ),
+        )
+        self.server.on_data_ws(
+            connection,
+            b'{"event": "pusher:unsubscribe", "data": {"channel": "global"}}',
+        )
+
+        self.assertEqual(connection.channels, [])
+        self.assertEqual(
+            self._errors(connection),
+            [dict(message="Not subscribed/eligible to channel")],
+        )
+
+        # verifies that the slot of the channel is available again
+        self.server.handle_pusher_subscribe(
+            connection, dict(data=dict(channel="other"))
+        )
+        self.assertEqual(connection.channels, ["other"])
+
     def test_handle_pusher_latest(self):
         """
         Tests that the latest operation validates the channel and sends

@@ -10,13 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 * Token based authentication for Apple push notifications, using a .p8 key instead of a yearly renewed certificate - [#17](https://github.com/hivesolutions/pushi/issues/17)
-* Configurable limits for WebSocket connections, message size and rate, and subscribed channels, answering clients that exceed them with an error - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Configurable limits for WebSocket connections, message size and rate, and subscribed channels, refusing the connections and messages that exceed them - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ### Changed
 
 * Image built on Python 3.15 (Alpine), up to date and about three times lighter
 * Creating an app now requires authentication - [#20](https://github.com/hivesolutions/pushi/issues/20)
-* Web (Hook) requests are closed once a deadline is reached, so a slow endpoint no longer delays other notifications - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Web (Hook) requests are closed once a deadline is reached, so a slow endpoint no longer holds up other notifications indefinitely - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ### Fixed
 

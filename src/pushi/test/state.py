@@ -78,15 +78,16 @@ class StateTest(unittest.TestCase):
         self.state.disconnect(self.connection, "app_key", "socket")
 
         self.assertNotIn("socket", self.app_state.socket_channels)
-        self.assertEqual(self.app_state.channel_sockets["global"], [])
-        self.assertEqual(self.app_state.channel_sockets["presence-room"], [])
+        self.assertNotIn("global", self.app_state.channel_sockets)
+        self.assertNotIn("presence-room", self.app_state.channel_sockets)
         self.assertNotIn("presence-room", self.app_state.channel_info)
 
     def test_disconnect_error(self):
         """
         Tests that a failure unsubscribing a channel on disconnect is logged,
         removing the socket from the failed channel (so that no message is
-        sent to it) and from the remaining channels (leaking it in the state).
+        sent to it) and from the remaining channels (otherwise leaking it in
+        the state).
         """
 
         self._subscribe("presence-first", channel_data=dict(user_id="user"))
@@ -105,8 +106,8 @@ class StateTest(unittest.TestCase):
             self.state.disconnect(self.connection, "app_key", "socket")
 
         self.assertNotIn("socket", self.app_state.socket_channels)
-        self.assertEqual(self.app_state.channel_sockets["presence-first"], [])
-        self.assertEqual(self.app_state.channel_sockets["second"], [])
+        self.assertNotIn("presence-first", self.app_state.channel_sockets)
+        self.assertNotIn("second", self.app_state.channel_sockets)
         self.assertEqual(self.app_state.channel_socket_data, {})
         self.assertEqual(self.state.app.logger.warning.call_count, 1)
         self.assertIn(
@@ -125,7 +126,7 @@ class StateTest(unittest.TestCase):
         self.state.disconnect(self.connection, "app_key", "socket")
 
         self.assertNotIn("socket", self.app_state.socket_channels)
-        self.assertEqual(self.app_state.channel_sockets["peer-room"], [])
+        self.assertNotIn("peer-room", self.app_state.channel_sockets)
         self.assertEqual(self.state.app.logger.warning.called, False)
 
     def test_disconnect_no_app(self):
@@ -200,6 +201,65 @@ class StateTest(unittest.TestCase):
         self.assertEqual(self.app_state.socket_channels["socket"], ["global"])
         self.assertEqual(self.app_state.channel_socket_data, {})
 
+    def test_unsubscribe(self):
+        """
+        Tests that unsubscribing removes the socket from the channel and
+        removes the channel once no socket remains subscribed to it.
+        """
+
+        self._subscribe("global")
+        self._subscribe("global", socket_id="other")
+
+        self.state.unsubscribe(self.connection, "app_key", "socket", "global")
+        self.assertEqual(self.app_state.channel_sockets["global"], ["other"])
+
+        self.state.unsubscribe(self.connection, "app_key", "other", "global")
+        self.assertNotIn("global", self.app_state.channel_sockets)
+        self.assertEqual(self.app_state.socket_channels["socket"], [])
+
+    def test_subscribe_peer(self):
+        """
+        Tests that the presence subscriptions with the peer flag subscribe
+        the peer channels of the users, including numeric and mixed (string
+        and numeric) user ids, used as text in the name of the channel.
+        """
+
+        self._subscribe_peers()
+
+        channels = self.app_state.socket_channels
+        self.assertEqual(
+            sorted(channels["first"]),
+            ["peer-room:1&2", "peer-room:1&carol", "presence-room"],
+        )
+        self.assertEqual(
+            sorted(channels["second"]),
+            ["peer-room:1&2", "peer-room:2&carol", "presence-room"],
+        )
+        self.assertEqual(
+            sorted(channels["third"]),
+            ["peer-room:1&carol", "peer-room:2&carol", "presence-room"],
+        )
+
+    def test_unsubscribe_peer(self):
+        """
+        Tests that a (numeric) user leaving a presence channel with the peer
+        flag unsubscribes the remaining users from their peer channels with it.
+        """
+
+        connections = self._subscribe_peers()
+
+        self.state.unsubscribe(
+            connections["second"], "app_key", "second", "presence-room"
+        )
+
+        channels = self.app_state.socket_channels
+        self.assertEqual(
+            sorted(channels["first"]), ["peer-room:1&carol", "presence-room"]
+        )
+        self.assertEqual(
+            sorted(channels["third"]), ["peer-room:1&carol", "presence-room"]
+        )
+
     def test_is_eligible(self):
         """
         Tests that a socket is eligible for the peer channels of the users
@@ -222,6 +282,15 @@ class StateTest(unittest.TestCase):
             self.state.is_eligible("app_key", "socket", "peer-room"), False
         )
         self.assertEqual(self.state.is_eligible("app_key", "socket", "global"), False)
+
+        # verifies that numeric user ids are eligible for their peer channels,
+        # as the ids are used as text in the name of the channel
+        self._subscribe(
+            "presence-other", socket_id="numeric", channel_data=dict(user_id=1)
+        )
+        self.assertEqual(
+            self.state.is_eligible("app_key", "numeric", "peer-other:1&2"), True
+        )
 
     def test_verify(self):
         """
@@ -273,6 +342,22 @@ class StateTest(unittest.TestCase):
             channel_data=channel_data,
             force=True,
         )
+
+    def _subscribe_peers(self):
+        connections = dict()
+        for socket_id, user_id in (("first", 1), ("second", 2), ("third", "carol")):
+            connection = mock.MagicMock()
+            connection.socket_id = socket_id
+            self.state.subscribe(
+                connection,
+                "app_key",
+                socket_id,
+                "presence-room",
+                channel_data=dict(user_id=user_id, peer=True),
+                force=True,
+            )
+            connections[socket_id] = connection
+        return connections
 
     def _auth(self, socket_id="socket", channel="private-room"):
         string = ("%s:%s" % (socket_id, channel)).encode("utf-8")

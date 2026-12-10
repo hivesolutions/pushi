@@ -284,6 +284,8 @@ class State(appier.Mongo):
                 sockets = state.channel_sockets.get(channel, [])
                 if socket_id in sockets:
                     sockets.remove(socket_id)
+                if not sockets and channel in state.channel_sockets:
+                    del state.channel_sockets[channel]
                 channel_socket = (channel, socket_id)
                 if channel_socket in state.channel_socket_data:
                     del state.channel_socket_data[channel_socket]
@@ -511,10 +513,13 @@ class State(appier.Mongo):
             channels.remove(channel)
 
         # retrieves the list of sockets that are subscribed to the defined
-        # channel and removes the current socket from it
+        # channel and removes the current socket from it, removing the
+        # channel entry once no socket remains (avoids leaking channels)
         sockets = state.channel_sockets.get(channel, [])
         if socket_id in sockets:
             sockets.remove(socket_id)
+        if not sockets and channel in state.channel_sockets:
+            del state.channel_sockets[channel]
 
         # tries to retrieve the channel data for the channel socket
         # tuple in case there's none available there's nothing else
@@ -763,7 +768,9 @@ class State(appier.Mongo):
         if first_id == second_id:
             return
 
-        base = [first_id, second_id]
+        # converts both ids into text (they may be numeric) as they are
+        # sorted and joined to build the name of the peer channel
+        base = [appier.legacy.UNICODE(first_id), appier.legacy.UNICODE(second_id)]
         base.sort()
         base_s = "&".join(base)
         base_channel = channel[9:]
@@ -776,7 +783,9 @@ class State(appier.Mongo):
         if first_id == second_id:
             return
 
-        base = [first_id, second_id]
+        # converts both ids into text (they may be numeric) as they are
+        # sorted and joined to build the name of the peer channel
+        base = [appier.legacy.UNICODE(first_id), appier.legacy.UNICODE(second_id)]
         base.sort()
         base_s = "&".join(base)
         base_channel = channel[9:]
@@ -847,8 +856,8 @@ class State(appier.Mongo):
         user_id = channel_data["user_id"]
 
         # returns the final boolean value for the presence testing of the
-        # user id value in the peers list (as expected)
-        return user_id in peers
+        # user id value (as text) in the peers list (as expected)
+        return appier.legacy.UNICODE(user_id) in peers
 
     def trigger(
         self,

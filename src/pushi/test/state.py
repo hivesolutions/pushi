@@ -186,7 +186,8 @@ class StateTest(unittest.TestCase):
     def test_subscribe_channel_data(self):
         """
         Tests that a presence subscription with valid channel data (string
-        or numeric user id) registers the user as a member of the channel.
+        or numeric user id) registers the user as a member of the channel,
+        identified by the user id as text.
         """
 
         self._subscribe("presence-room", channel_data=dict(user_id="user"))
@@ -198,7 +199,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual(
             info["presence-room"]["members"], dict(user=dict(user_id="user"))
         )
-        self.assertEqual(info["presence-other"]["members"], {1: dict(user_id=1)})
+        self.assertEqual(info["presence-other"]["members"], {"1": dict(user_id=1)})
 
     def test_subscribe_channel_data_invalid(self):
         """
@@ -258,6 +259,24 @@ class StateTest(unittest.TestCase):
         self.assertNotIn("global", self.app_state.channel_sockets)
         self.assertEqual(self.app_state.socket_channels["socket"], [])
 
+    def test_unsubscribe_peer_all(self):
+        """
+        Tests that unsubscribing a (numeric) user from all of its peer
+        channels of a presence channel keeps its presence subscription
+        and the peer channels of the remaining users.
+        """
+
+        connections = self._subscribe_peers()
+
+        self.state.unsubscribe_peer_all(
+            "app_key", connections["first"], "presence-room"
+        )
+
+        channels = self.app_state.socket_channels
+        self.assertEqual(channels["first"], ["presence-room"])
+        self.assertIn("peer-room:2&carol", channels["second"])
+        self.assertIn("peer-room:2&carol", channels["third"])
+
     def test_subscribe_peer(self):
         """
         Tests that the presence subscriptions with the peer flag subscribe
@@ -300,6 +319,29 @@ class StateTest(unittest.TestCase):
         self.assertEqual(
             sorted(channels["third"]), ["peer-room:1&carol", "presence-room"]
         )
+
+    def test_unsubscribe_peer_identity(self):
+        """
+        Tests that the same user identified by a number and by text (eg: by
+        different clients) is a single member, the peer channels with it being
+        kept while any of its connections remains subscribed.
+        """
+
+        connections = self._subscribe_peers(
+            (("number", 1), ("text", "1"), ("other", 2))
+        )
+        info = self.app_state.channel_info["presence-room"]
+        self.assertEqual(sorted(info["members"].keys()), ["1", "2"])
+        self.assertEqual(info["user_count"], 2)
+
+        self.state.unsubscribe(
+            connections["number"], "app_key", "number", "presence-room"
+        )
+
+        channels = self.app_state.socket_channels
+        self.assertEqual(sorted(info["members"].keys()), ["1", "2"])
+        self.assertIn("peer-room:1&2", channels["other"])
+        self.assertIn("peer-room:1&2", channels["text"])
 
     def test_is_eligible(self):
         """
@@ -362,6 +404,7 @@ class StateTest(unittest.TestCase):
             self._auth()[:-1],
             self._auth() + "0",
             "app_key:é",
+            "app_key:\ud800",
             123,
             dict(auth="value"),
         ):
@@ -384,9 +427,9 @@ class StateTest(unittest.TestCase):
             force=True,
         )
 
-    def _subscribe_peers(self):
+    def _subscribe_peers(self, users=(("first", 1), ("second", 2), ("third", "carol"))):
         connections = dict()
-        for socket_id, user_id in (("first", 1), ("second", 2), ("third", "carol")):
+        for socket_id, user_id in users:
             connection = mock.MagicMock()
             connection.socket_id = socket_id
             self.state.subscribe(

@@ -295,7 +295,11 @@ class State(appier.Mongo):
                 info = state.channel_info.get(channel, {})
                 conns = info.get("conns", [])
                 users = info.get("users", {})
-                user_id = channel_data.get("user_id", None) if channel_data else None
+                user_id = (
+                    appier.legacy.UNICODE(channel_data["user_id"])
+                    if channel_data
+                    else None
+                )
                 user_conns = users.get(user_id, [])
                 if connection in conns:
                     conns.remove(connection)
@@ -408,8 +412,10 @@ class State(appier.Mongo):
             return
 
         # unpacks the information from the channel data, defaulting
-        # some of the values to their fallback values
-        user_id = channel_data["user_id"]
+        # some of the values to their fallback values, using the user id
+        # as text (everywhere), as the same user may be identified by a
+        # number or by text (eg: by different clients)
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
         is_peer = channel_data.get("peer", False)
 
         # "saves" the channel data for the channel socket tuple in the
@@ -498,7 +504,7 @@ class State(appier.Mongo):
             # retrieves the user id of the current channel data for the user
             # in iteration and the uses this value to subscribe it for the
             # peer channel with the current member (that was just added)
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             self.subscribe_peer(app_key, _connection, channel, user_id, _user_id)
 
     def unsubscribe(self, connection, app_key, socket_id, channel):
@@ -552,7 +558,7 @@ class State(appier.Mongo):
 
         # retrieves both the information on the user id associated with
         # the channel data and the is peer (channel) boolean flag
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
         is_peer = channel_data.get("peer", False)
 
         # gather information on the channel from the global state object
@@ -646,7 +652,7 @@ class State(appier.Mongo):
 
             # retrieves the user id for the connection in iteration for the current
             # channel and uses it to subscribe the connection to the peer channel
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             self.unsubscribe_peer(app_key, _connection, channel, user_id, _user_id)
 
     def validate(self, connection, app_key, socket_id, channel):
@@ -672,7 +678,7 @@ class State(appier.Mongo):
 
         # retrieves the user identifier from the channel data of the current
         # connection in the channel
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # uses the channel information to retrieve the list of currently
         # registered connections for the channel, these are going to be
@@ -707,7 +713,7 @@ class State(appier.Mongo):
             # case the user identifier is the same as the current channel's
             # identifiers ignores it (no need to subscribe to our own channel)
             # and then in case it has already been visited also ignores it
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             if _user_id == user_id:
                 continue
             if _user_id in visited:
@@ -733,7 +739,7 @@ class State(appier.Mongo):
 
         # retrieves the user identifier from the channel data of the current
         # connection in the channel
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # uses the channel information to retrieve the list of currently
         # registered connections for the channel, these are going to be
@@ -768,7 +774,7 @@ class State(appier.Mongo):
             # case the user identifier is the same as the current channel's
             # identifiers ignores it (no need to unsubscribe to our own channel)
             # and then in case it has already been visited also ignores it
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             if _user_id == user_id:
                 continue
             if _user_id in visited:
@@ -786,9 +792,7 @@ class State(appier.Mongo):
         if first_id == second_id:
             return
 
-        # converts both ids into text (they may be numeric) as they are
-        # sorted and joined to build the name of the peer channel
-        base = [appier.legacy.UNICODE(first_id), appier.legacy.UNICODE(second_id)]
+        base = [first_id, second_id]
         base.sort()
         base_s = "&".join(base)
         base_channel = channel[9:]
@@ -801,9 +805,7 @@ class State(appier.Mongo):
         if first_id == second_id:
             return
 
-        # converts both ids into text (they may be numeric) as they are
-        # sorted and joined to build the name of the peer channel
-        base = [appier.legacy.UNICODE(first_id), appier.legacy.UNICODE(second_id)]
+        base = [first_id, second_id]
         base.sort()
         base_s = "&".join(base)
         base_channel = channel[9:]
@@ -871,11 +873,11 @@ class State(appier.Mongo):
         channel_data = state.channel_socket_data.get(channel_socket)
         if not channel_data:
             return False
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # returns the final boolean value for the presence testing of the
-        # user id value (as text) in the peers list (as expected)
-        return appier.legacy.UNICODE(user_id) in peers
+        # user id value in the peers list (as expected)
+        return user_id in peers
 
     def trigger(
         self,
@@ -1306,7 +1308,10 @@ class State(appier.Mongo):
         # compares the provided auth with the expected one in constant time
         # (avoids timing attacks), a non string auth is considered invalid
         auth = auth if appier.legacy.is_string(auth) else ""
-        auth = appier.legacy.bytes(auth, encoding="utf-8", force=True)
+        try:
+            auth = appier.legacy.bytes(auth, encoding="utf-8", force=True)
+        except UnicodeError:
+            raise RuntimeError("Invalid signature")
         auth_v = appier.legacy.bytes(auth_v, encoding="utf-8", force=True)
         if not hmac.compare_digest(auth, auth_v):
             raise RuntimeError("Invalid signature")

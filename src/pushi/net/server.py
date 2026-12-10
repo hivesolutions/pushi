@@ -309,6 +309,13 @@ class PushiServer(netius.servers.WSServer):
         auth = data.get("auth", None)
         channel_data = data.get("channel_data", None)
 
+        # verifies that the name of the channel is within the length limit,
+        # only enforced on subscription as the remaining operations require
+        # an existing subscription (eg: generated peer channels may be longer)
+        if self.max_name and len(channel) > self.max_name:
+            connection.send_error("Channel name length limit exceeded", channel=channel)
+            return
+
         # verifies that the connection is not over the limit of channels that
         # it may subscribe by itself, notice that subscribing a channel that
         # is already subscribed does not count as a new channel
@@ -427,8 +434,8 @@ class PushiServer(netius.servers.WSServer):
     def validate_channel(self, connection, channel):
         """
         Verifies that the provided channel name is valid, being
-        a non empty string within the name length limit, sending
-        an error to the connection in case it's not.
+        a non empty string, sending an error to the connection
+        in case it's not.
 
         :type connection: PushiConnection
         :param connection: The connection that provided the channel
@@ -441,9 +448,6 @@ class PushiServer(netius.servers.WSServer):
 
         if not channel or not netius.legacy.is_string(channel):
             connection.send_error("Invalid or missing channel")
-            return False
-        if self.max_name and len(channel) > self.max_name:
-            connection.send_error("Channel name length limit exceeded", channel=channel)
             return False
         return True
 

@@ -657,6 +657,45 @@ class PushiServerTest(unittest.TestCase):
             self._errors(connection), [dict(message="Invalid or missing channel")] * 4
         )
 
+    def test_handle_pusher_subscribe_length(self):
+        """
+        Tests that a subscription to a channel with a name over the length
+        limit is refused with an error, unless the limit is disabled.
+        """
+
+        self.server.max_name = 10
+        on_subscribe = mock.MagicMock(oneshot=False)
+        self.server.bind("subscribe", on_subscribe)
+
+        connection = self._connection()
+        self._establish(connection)
+        self.server.handle_pusher_subscribe(
+            connection, dict(data=dict(channel="a" * 11))
+        )
+        self.server.handle_pusher_subscribe(
+            connection, dict(data=dict(channel="a" * 10))
+        )
+
+        self.assertEqual(on_subscribe.call_count, 1)
+        self.assertEqual(connection.channels, ["a" * 10])
+        errors = [
+            frame
+            for frame in self._frames(connection)
+            if frame["event"] == "pusher:error"
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["channel"], "a" * 11)
+        self.assertEqual(
+            json.loads(errors[0]["data"]),
+            dict(message="Channel name length limit exceeded"),
+        )
+
+        self.server.max_name = 0
+        self.server.handle_pusher_subscribe(
+            connection, dict(data=dict(channel="a" * 1000))
+        )
+        self.assertEqual(on_subscribe.call_count, 2)
+
     def test_handle_pusher_subscribe_limit(self):
         """
         Tests that a connection is not able to subscribe more channels than
@@ -834,6 +873,26 @@ class PushiServerTest(unittest.TestCase):
             owner_id=connection.socket_id,
         )
 
+    def test_handle_event_peer(self):
+        """
+        Tests that a client event for a generated peer channel, with a name
+        over the length limit, is still triggered in the state.
+        """
+
+        self.server.state = mock.MagicMock()
+        self.server.state.app_key_to_app_id.return_value = "app_id"
+
+        connection = self._connection()
+        self._establish(connection)
+        channel = "peer-" + "r" * 130 + ":" + "a" * 36 + "&" + "b" * 36
+        self.server.handle_event(
+            connection, dict(event="message", channel=channel, data="hello")
+        )
+
+        self.assertEqual(len(channel) > self.server.max_name, True)
+        self.assertEqual(self.server.state.trigger.call_count, 1)
+        self.assertEqual(self.server.state.trigger.call_args[1]["channels"], (channel,))
+
     def test_handle_event_invalid(self):
         """
         Tests that a client event without a valid channel or without data
@@ -857,8 +916,9 @@ class PushiServerTest(unittest.TestCase):
 
     def test_validate_channel(self):
         """
-        Tests the validation of channel names, including the length limit
-        and its disabling (zero value).
+        Tests the validation of channel names, refusing missing and non
+        string names, while not limiting their length (only enforced on
+        subscription, as generated peer channels may be longer).
         """
 
         self.server.max_name = 10
@@ -867,23 +927,15 @@ class PushiServerTest(unittest.TestCase):
         connection.send_ws = mock.MagicMock()
 
         self.assertEqual(self.server.validate_channel(connection, "global"), True)
-        self.assertEqual(self.server.validate_channel(connection, "a" * 10), True)
+        self.assertEqual(self.server.validate_channel(connection, "a" * 11), True)
         self.assertEqual(self.server.validate_channel(connection, None), False)
         self.assertEqual(self.server.validate_channel(connection, ""), False)
         self.assertEqual(self.server.validate_channel(connection, 1), False)
         self.assertEqual(self.server.validate_channel(connection, {}), False)
-        self.assertEqual(self.server.validate_channel(connection, "a" * 11), False)
 
-        frames = self._frames(connection)
-        self.assertEqual(len(frames), 5)
-        self.assertEqual(frames[-1]["channel"], "a" * 11)
         self.assertEqual(
-            json.loads(frames[-1]["data"]),
-            dict(message="Channel name length limit exceeded"),
+            self._errors(connection), [dict(message="Invalid or missing channel")] * 4
         )
-
-        self.server.max_name = 0
-        self.assertEqual(self.server.validate_channel(connection, "a" * 1000), True)
 
     def test_release(self):
         """

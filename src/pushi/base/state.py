@@ -262,12 +262,21 @@ class State(appier.Mongo):
         # retrieves the current state of the app using the app key and
         # then uses it to retrieve the complete set of channels that the
         # socket is subscribed and then unsubscribe it from them then
-        # removes the reference of the socket in the socket channels map
+        # removes the reference of the socket in the socket channels map,
+        # notice that a failure unsubscribing a channel is logged and does
+        # not stop the cleanup, otherwise the socket would remain subscribed
+        # to the remaining channels (leaking it in the state structures)
         state = self.get_state(app_key=app_key)
         channels = state.socket_channels.get(socket_id, [])
         channels = copy.copy(channels)
         for channel in channels:
-            self.unsubscribe(connection, app_key, socket_id, channel)
+            try:
+                self.unsubscribe(connection, app_key, socket_id, channel)
+            except Exception as exception:
+                self.app.logger.warning(
+                    "Problem unsubscribing '%s' from '%s' on disconnect - %s"
+                    % (socket_id, channel, appier.legacy.UNICODE(exception))
+                )
         if socket_id in state.socket_channels:
             del state.socket_channels[socket_id]
 
@@ -317,6 +326,16 @@ class State(appier.Mongo):
         is_presence = channel.startswith("presence-")
         if not is_presence:
             channel_data = None
+
+        # verifies that the channel data (if any) is a map with a valid
+        # (hashable) user id, as it's used to index the members of the
+        # channel, failing before any change is made to the state
+        if channel_data:
+            if not isinstance(channel_data, dict):
+                raise RuntimeError("Invalid channel data")
+            user_id = channel_data.get("user_id", None)
+            if user_id == None or isinstance(user_id, (dict, list)):
+                raise RuntimeError("Invalid channel data")
 
         # verifies if the current connection (by socket id) is already
         # registered to the channel and in case it's unsubscribes the
@@ -1242,7 +1261,12 @@ class State(appier.Mongo):
         digest = structure.hexdigest()
         auth_v = "%s:%s" % (app_key, digest)
 
-        if not auth == auth_v:
+        # compares the provided auth with the expected one in constant time
+        # (avoids timing attacks), a non string auth is considered invalid
+        auth = auth if appier.legacy.is_string(auth) else ""
+        auth = appier.legacy.bytes(auth, encoding="utf-8", force=True)
+        auth_v = appier.legacy.bytes(auth_v, encoding="utf-8", force=True)
+        if not hmac.compare_digest(auth, auth_v):
             raise RuntimeError("Invalid signature")
 
     def verify_presence(self, app_id, socket_id, channel):

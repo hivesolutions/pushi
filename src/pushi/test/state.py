@@ -1,0 +1,244 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+
+# Hive Pushi System
+# Copyright (c) 2008-2024 Hive Solutions Lda.
+#
+# This file is part of Hive Pushi System.
+#
+# Hive Pushi System is free software: you can redistribute it and/or modify
+# it under the terms of the Apache License as published by the Apache
+# Foundation, either version 2.0 of the License, or (at your option) any
+# later version.
+#
+# Hive Pushi System is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# Apache License for more details.
+#
+# You should have received a copy of the Apache License along with
+# Hive Pushi System. If not, see <http://www.apache.org/licenses/>.
+
+__author__ = "João Magalhães <joamag@hive.pt>"
+""" The author(s) of the module """
+
+__copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
+""" The copyright for the module """
+
+__license__ = "Apache License, Version 2.0"
+""" The license for the module """
+
+import hmac
+import hashlib
+import unittest
+
+try:
+    from unittest import mock
+except ImportError:
+    import mock
+
+from pushi.base import state
+
+
+class StateTest(unittest.TestCase):
+    """
+    Unit tests for the State class.
+
+    Tests the cleanup of the socket state on disconnect, the validation
+    of the channel data on subscription and the verification of the
+    channel signatures.
+    """
+
+    def setUp(self):
+        """
+        Sets up test fixtures before each test method.
+        """
+
+        # creates the state with a mock app (for logging) and registers
+        # the state of an app so that no data source access is required
+        self.state = state.State()
+        self.state.app = mock.MagicMock()
+        self.app_state = state.AppState("app_id", "app_key")
+        self.state.app_id_state["app_id"] = self.app_state
+        self.state.app_key_state["app_key"] = self.app_state
+
+        # creates the mock connection to be used in the subscriptions
+        self.connection = mock.MagicMock()
+        self.connection.socket_id = "socket"
+
+    def test_disconnect(self):
+        """
+        Tests that disconnecting a socket unsubscribes it from all of
+        its channels and removes its state.
+        """
+
+        self._subscribe("global")
+        self._subscribe("presence-room", channel_data=dict(user_id="user"))
+
+        self.state.disconnect(self.connection, "app_key", "socket")
+
+        self.assertNotIn("socket", self.app_state.socket_channels)
+        self.assertEqual(self.app_state.channel_sockets["global"], [])
+        self.assertEqual(self.app_state.channel_sockets["presence-room"], [])
+        self.assertNotIn("presence-room", self.app_state.channel_info)
+
+    def test_disconnect_error(self):
+        """
+        Tests that a failure unsubscribing a channel on disconnect is logged
+        and does not prevent the socket from being unsubscribed from the
+        remaining channels (leaking it in the state).
+        """
+
+        self._subscribe("first")
+        self._subscribe("second")
+
+        # makes the unsubscription of the first channel fail while running
+        # the proper unsubscription for the remaining ones
+        unsubscribe = self.state.unsubscribe
+
+        def _unsubscribe(connection, app_key, socket_id, channel):
+            if channel == "first":
+                raise RuntimeError("Unsubscribe failure")
+            unsubscribe(connection, app_key, socket_id, channel)
+
+        with mock.patch.object(self.state, "unsubscribe", side_effect=_unsubscribe):
+            self.state.disconnect(self.connection, "app_key", "socket")
+
+        self.assertNotIn("socket", self.app_state.socket_channels)
+        self.assertEqual(self.app_state.channel_sockets["second"], [])
+        self.assertEqual(self.state.app.logger.warning.call_count, 1)
+        self.assertIn(
+            "Unsubscribe failure", self.state.app.logger.warning.call_args[0][0]
+        )
+
+    def test_disconnect_no_app(self):
+        """
+        Tests that disconnecting a socket without app or socket identifier
+        (not established) does nothing.
+        """
+
+        self._subscribe("global")
+
+        self.state.disconnect(self.connection, None, "socket")
+        self.state.disconnect(self.connection, "app_key", None)
+
+        self.assertEqual(self.app_state.socket_channels["socket"], ["global"])
+
+    def test_subscribe_channel_data(self):
+        """
+        Tests that a presence subscription with valid channel data (string
+        or numeric user id) registers the user as a member of the channel.
+        """
+
+        self._subscribe("presence-room", channel_data=dict(user_id="user"))
+        self._subscribe(
+            "presence-other", socket_id="other", channel_data=dict(user_id=1)
+        )
+
+        info = self.app_state.channel_info
+        self.assertEqual(
+            info["presence-room"]["members"], dict(user=dict(user_id="user"))
+        )
+        self.assertEqual(info["presence-other"]["members"], {1: dict(user_id=1)})
+
+    def test_subscribe_channel_data_invalid(self):
+        """
+        Tests that a presence subscription with invalid channel data fails
+        before any change is made to the state, which would otherwise leave
+        the socket partially subscribed (and break its disconnect).
+        """
+
+        for channel_data in (
+            "user",
+            [1, 2],
+            dict(name="user"),
+            dict(user_id=None),
+            dict(user_id=[1]),
+            dict(user_id=dict(id=1)),
+        ):
+            self.assertRaises(
+                RuntimeError,
+                self._subscribe,
+                "presence-room",
+                channel_data=channel_data,
+            )
+
+        self.assertEqual(self.app_state.socket_channels, {})
+        self.assertEqual(self.app_state.channel_sockets, {})
+        self.assertEqual(self.app_state.channel_info, {})
+
+        # verifies that the socket is able to subscribe the channel once
+        # proper channel data is provided (no stale state remains)
+        self._subscribe("presence-room", channel_data=dict(user_id="user"))
+        self.assertEqual(self.app_state.socket_channels["socket"], ["presence-room"])
+
+    def test_subscribe_channel_data_public(self):
+        """
+        Tests that the channel data of a non presence channel is ignored,
+        even if it's not valid channel data.
+        """
+
+        self._subscribe("global", channel_data="invalid")
+
+        self.assertEqual(self.app_state.socket_channels["socket"], ["global"])
+        self.assertEqual(self.app_state.channel_socket_data, {})
+
+    def test_verify(self):
+        """
+        Tests that a valid signature for the socket and channel is accepted.
+        """
+
+        self.state.get_app = mock.MagicMock(
+            return_value=mock.MagicMock(secret="secret")
+        )
+
+        self.state.verify("app_key", "socket", "private-room", self._auth())
+
+    def test_verify_invalid(self):
+        """
+        Tests that invalid signatures, including non string and non ASCII
+        values, are refused with the same (signature) error.
+        """
+
+        self.state.get_app = mock.MagicMock(
+            return_value=mock.MagicMock(secret="secret")
+        )
+
+        for auth in (
+            None,
+            "",
+            "app_key:invalid",
+            self._auth(channel="private-other"),
+            self._auth()[:-1],
+            self._auth() + "0",
+            "app_key:é",
+            123,
+            dict(auth="value"),
+        ):
+            self.assertRaises(
+                RuntimeError,
+                self.state.verify,
+                "app_key",
+                "socket",
+                "private-room",
+                auth,
+            )
+
+    def _subscribe(self, channel, socket_id="socket", channel_data=None):
+        self.state.subscribe(
+            self.connection,
+            "app_key",
+            socket_id,
+            channel,
+            channel_data=channel_data,
+            force=True,
+        )
+
+    def _auth(self, socket_id="socket", channel="private-room"):
+        string = ("%s:%s" % (socket_id, channel)).encode("utf-8")
+        digest = hmac.new(b"secret", string, hashlib.sha256).hexdigest()
+        return "app_key:%s" % digest
+
+
+if __name__ == "__main__":
+    unittest.main()

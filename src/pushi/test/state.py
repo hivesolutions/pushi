@@ -114,6 +114,47 @@ class StateTest(unittest.TestCase):
             "Unsubscribe failure", self.state.app.logger.warning.call_args[0][0]
         )
 
+    def test_disconnect_error_presence(self):
+        """
+        Tests that a failure unsubscribing a presence channel on disconnect
+        removes the connection from the members of the channel, keeping the
+        user while it has other connections.
+        """
+
+        connections = dict()
+        for socket_id, user_id in (("alice", "alice"), ("bob", "bob"), ("bob2", "bob")):
+            connection = mock.MagicMock()
+            connection.socket_id = socket_id
+            self.state.subscribe(
+                connection,
+                "app_key",
+                socket_id,
+                "presence-room",
+                channel_data=dict(user_id=user_id),
+                force=True,
+            )
+            connections[socket_id] = connection
+
+        info = self.app_state.channel_info["presence-room"]
+        with mock.patch.object(
+            self.state, "unsubscribe", side_effect=RuntimeError("Unsubscribe failure")
+        ):
+            self.state.disconnect(connections["alice"], "app_key", "alice")
+            self.assertEqual(sorted(info["members"].keys()), ["bob"])
+            self.assertEqual(info["user_count"], 1)
+
+            self.state.disconnect(connections["bob"], "app_key", "bob")
+            self.assertEqual(sorted(info["members"].keys()), ["bob"])
+            self.assertEqual(info["users"]["bob"], [connections["bob2"]])
+            self.assertEqual(info["conns"], [connections["bob2"]])
+            self.assertEqual(info["user_count"], 1)
+
+            self.state.disconnect(connections["bob2"], "app_key", "bob2")
+
+        self.assertNotIn("presence-room", self.app_state.channel_info)
+        self.assertNotIn("presence-room", self.app_state.channel_sockets)
+        self.assertEqual(self.app_state.channel_socket_data, {})
+
     def test_disconnect_peer(self):
         """
         Tests that disconnecting a socket subscribed to a channel with the

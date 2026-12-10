@@ -287,8 +287,26 @@ class State(appier.Mongo):
                 if not sockets and channel in state.channel_sockets:
                     del state.channel_sockets[channel]
                 channel_socket = (channel, socket_id)
-                if channel_socket in state.channel_socket_data:
-                    del state.channel_socket_data[channel_socket]
+                channel_data = state.channel_socket_data.pop(channel_socket, None)
+
+                # removes the connection from the presence information of the
+                # channel (if any), so that it's no longer listed as a member,
+                # notice that the remaining members are not notified about it
+                info = state.channel_info.get(channel, {})
+                conns = info.get("conns", [])
+                users = info.get("users", {})
+                user_id = channel_data.get("user_id", None) if channel_data else None
+                user_conns = users.get(user_id, [])
+                if connection in conns:
+                    conns.remove(connection)
+                if connection in user_conns:
+                    user_conns.remove(connection)
+                if user_id in users and not user_conns:
+                    del users[user_id]
+                    info.get("members", {}).pop(user_id, None)
+                    info["user_count"] = info.get("user_count", 1) - 1
+                if info and not conns:
+                    del state.channel_info[channel]
         if socket_id in state.socket_channels:
             del state.socket_channels[socket_id]
 

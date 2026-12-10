@@ -28,10 +28,47 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import time
 import uuid
 import json
 
 import netius.servers
+
+MAX_CONNECTIONS = 10000
+""" The default maximum number of connections that the server
+accepts at the same time, a zero value disables the limit """
+
+MAX_CONNECTIONS_APP = 0
+""" The default maximum number of connections that a single app
+may have at the same time, disabled (zero) by default as anyone
+holding the (public) app key would be able to exhaust it """
+
+MAX_CONNECTIONS_IP = 0
+""" The default maximum number of connections from a single remote
+address, disabled (zero) by default as every client shares the same
+address when the server runs behind a proxy or a load balancer """
+
+MAX_MESSAGE = 65536
+""" The default maximum size (in bytes) of a message, also bounding
+the data that is buffered while waiting for the completion of the
+handshake or of a frame, a zero value disables the limit """
+
+MAX_NAME = 200
+""" The default maximum length of the event and channel names, a
+zero value disables the limit """
+
+MAX_CHANNELS = 1000
+""" The default maximum number of channels that a connection may
+subscribe by itself, the channels subscribed internally (eg: peer
+and alias channels) are not counted, a zero value disables the limit """
+
+RATE_LIMIT = 600
+""" The default maximum number of messages that a connection may
+send in each rate window, a zero value disables the limit """
+
+RATE_WINDOW = 60
+""" The default duration (in seconds) of the rate window used to
+limit the number of messages sent by a connection """
 
 
 class PushiConnection(netius.servers.WSConnection):
@@ -41,12 +78,49 @@ class PushiConnection(netius.servers.WSConnection):
         self.socket_id = str(uuid.uuid4())
         self.channels = []
         self.count = 0
+        self.remote_ip = None
+        self.rate_start = 0
+        self.rate_count = 0
 
     def send_pushi(self, json_d):
         data = json.dumps(json_d)
         self.send_ws(data)
         self.count += 1
         self.owner.count += 1
+
+    def send_error(self, message, channel=None):
+        json_d = dict(event="pusher:error", data=json.dumps(dict(message=message)))
+        if channel:
+            json_d["channel"] = channel
+        self.send_pushi(json_d)
+
+    def check_rate_limit(self):
+        """
+        Accounts a new message received from the connection and
+        verifies if it is within the rate limit of the server.
+
+        The limit is enforced using a fixed window, so that the
+        verification runs in constant time for every message.
+
+        :rtype: bool
+        :return: If the message is allowed, meaning that the
+        connection is not over the rate limit.
+        """
+
+        # in case the rate limit is disabled (zero value) there's
+        # no accounting to be done and the message is allowed
+        if not self.owner.rate_limit:
+            return True
+
+        # restarts the window in case the current one has already
+        # elapsed and then accounts the message in the window
+        current = time.time()
+        if current - self.rate_start >= self.owner.rate_window:
+            self.rate_start = current
+            self.rate_count = 0
+        self.rate_count += 1
+
+        return self.rate_count <= self.owner.rate_limit
 
     def load_app(self):
         app_key = self.path.rsplit("/", 1)[-1]
@@ -62,12 +136,29 @@ class PushiConnection(netius.servers.WSConnection):
 
 class PushiServer(netius.servers.WSServer):
     WS_CLOSE_FRAME = b"\x03\xe9"
+    WS_HEADER_SIZE = 14
 
     def __init__(self, state=None, *args, **kwargs):
         netius.servers.WSServer.__init__(self, *args, **kwargs)
         self.state = state
         self.sockets = {}
+        self.ip_count = {}
+        self.app_key_count = {}
         self.count = 0
+        self.max_connections = netius.conf(
+            "PUSHI_MAX_CONNECTIONS", MAX_CONNECTIONS, cast=int
+        )
+        self.max_connections_app = netius.conf(
+            "PUSHI_MAX_CONNECTIONS_APP", MAX_CONNECTIONS_APP, cast=int
+        )
+        self.max_connections_ip = netius.conf(
+            "PUSHI_MAX_CONNECTIONS_IP", MAX_CONNECTIONS_IP, cast=int
+        )
+        self.max_message = netius.conf("PUSHI_MAX_MESSAGE", MAX_MESSAGE, cast=int)
+        self.max_name = netius.conf("PUSHI_MAX_NAME", MAX_NAME, cast=int)
+        self.max_channels = netius.conf("PUSHI_MAX_CHANNELS", MAX_CHANNELS, cast=int)
+        self.rate_limit = netius.conf("PUSHI_RATE_LIMIT", RATE_LIMIT, cast=int)
+        self.rate_window = netius.conf("PUSHI_RATE_WINDOW", RATE_WINDOW, cast=int)
 
     def info_dict(self):
         info = netius.servers.WSServer.info_dict(self)
@@ -76,6 +167,24 @@ class PushiServer(netius.servers.WSServer):
 
     def on_connection_c(self, connection):
         netius.servers.WSServer.on_connection_c(self, connection)
+
+        # verifies that neither the global nor the remote address limits
+        # are exceeded, closing the connection otherwise, notice that no
+        # error message is sent as the handshake has not been performed
+        # and that the connection is not tracked (leaves counters untouched)
+        remote_ip = connection.address[0] if connection.address else ""
+        ip_count = self.ip_count.get(remote_ip, 0)
+        if self.max_connections and len(self.sockets) >= self.max_connections:
+            self.warning("Connection limit reached, refusing connection")
+            connection.close()
+            return
+        if self.max_connections_ip and ip_count >= self.max_connections_ip:
+            self.debug("Connection limit reached for '%s'" % remote_ip)
+            connection.close()
+            return
+
+        connection.remote_ip = remote_ip
+        self.ip_count[remote_ip] = ip_count + 1
         self.sockets[connection.socket_id] = connection
         self.trigger(
             "connect",
@@ -86,7 +195,18 @@ class PushiServer(netius.servers.WSServer):
 
     def on_connection_d(self, connection):
         netius.servers.WSServer.on_connection_d(self, connection)
+
+        # in case the connection is not tracked (refused by a limit) there's
+        # nothing to be released, otherwise releases it from the counters,
+        # notice that the app key is only set for connections accounted
+        # in the app counter (as defined in the handshake)
+        if not connection.socket_id in self.sockets:
+            return
         del self.sockets[connection.socket_id]
+        self._release(self.ip_count, connection.remote_ip)
+        if connection.app_key:
+            self._release(self.app_key_count, connection.app_key)
+
         self.trigger(
             "disconnect",
             connection=connection,
@@ -94,12 +214,36 @@ class PushiServer(netius.servers.WSServer):
             socket_id=connection.socket_id,
         )
 
+    def on_data(self, connection, data):
+        netius.servers.WSServer.on_data(self, connection, data)
+
+        # verifies that the data that remains buffered, waiting for the
+        # completion of the handshake or of a frame, is within the limit
+        # closing the connection otherwise (avoids memory exhaustion)
+        cls = self.__class__
+        buffer_s = sum(len(value) for value in connection.buffer_l)
+        if self.max_message and buffer_s > self.max_message + cls.WS_HEADER_SIZE:
+            self.debug("Buffer limit reached for '%s'" % connection.socket_id)
+            connection.close()
+
     def build_connection(self, socket, address, ssl=False):
         return PushiConnection(self, socket, address, ssl=ssl)
 
     def on_handshake(self, connection):
         netius.servers.WSServer.on_handshake(self, connection)
         connection.load_app()
+
+        # verifies that the app is not over its limit of connections, in
+        # case it is the app key is unset (connection is not accounted for
+        # the app) and the connection is closed after sending the error
+        app_count = self.app_key_count.get(connection.app_key, 0)
+        if self.max_connections_app and app_count >= self.max_connections_app:
+            self.debug("Connection limit reached for '%s'" % connection.app_key)
+            connection.send_error("Connection limit reached for the app")
+            connection.app_key = None
+            connection.close(flush=True)
+            return
+        self.app_key_count[connection.app_key] = app_count + 1
 
         json_d = dict(
             event="pusher:connection_established",
@@ -117,13 +261,36 @@ class PushiServer(netius.servers.WSServer):
         if data == cls.WS_CLOSE_FRAME:
             return
 
+        # in case the connection has not been accepted for an app (eg: it's
+        # being closed by the app limit) the message is ignored
+        if not connection.app_key:
+            return
+
+        # verifies that the message is within the size limit and that the
+        # connection is not over the rate limit, dropping it otherwise
+        if self.max_message and len(data) > self.max_message:
+            connection.send_error("Message size limit exceeded")
+            return
+        if not connection.check_rate_limit():
+            connection.send_error("Message rate limit exceeded")
+            return
+
         try:
             data = data.decode("utf-8")
             json_d = json.loads(data)
         except Exception:
             raise netius.DataError("Invalid message received '%s'" % data)
 
-        event = json_d.get("event", None)
+        # verifies that the message is an object with a valid event name,
+        # sending an error otherwise, as the event is used for dispatching
+        event = json_d.get("event", None) if isinstance(json_d, dict) else None
+        if not event or not netius.legacy.is_string(event):
+            connection.send_error("Invalid or missing event")
+            return
+        if self.max_name and len(event) > self.max_name:
+            connection.send_error("Event name length limit exceeded")
+            return
+
         event = event.replace(":", "_")
 
         method_name = "handle_" + event
@@ -136,9 +303,20 @@ class PushiServer(netius.servers.WSServer):
 
     def handle_pusher_subscribe(self, connection, json_d):
         data = json_d.get("data", {})
-        channel = data.get("channel", None)
+        channel = data.get("channel", None) if isinstance(data, dict) else None
+        if not self.validate_channel(connection, channel):
+            return
         auth = data.get("auth", None)
         channel_data = data.get("channel_data", None)
+
+        # verifies that the connection is not over the limit of channels that
+        # it may subscribe by itself, notice that subscribing a channel that
+        # is already subscribed does not count as a new channel
+        is_new = not channel in connection.channels
+        if is_new and self.max_channels:
+            if len(connection.channels) >= self.max_channels:
+                connection.send_error("Channel limit exceeded", channel=channel)
+                return
 
         self.trigger(
             "subscribe",
@@ -149,6 +327,9 @@ class PushiServer(netius.servers.WSServer):
             auth=auth,
             channel_data=channel_data,
         )
+
+        if is_new:
+            connection.channels.append(channel)
 
         if not self.state:
             return
@@ -163,7 +344,9 @@ class PushiServer(netius.servers.WSServer):
 
     def handle_pusher_unsubscribe(self, connection, json_d):
         data = json_d.get("data", {})
-        channel = data.get("channel", None)
+        channel = data.get("channel", None) if isinstance(data, dict) else None
+        if not self.validate_channel(connection, channel):
+            return
 
         self.trigger(
             "unsubscribe",
@@ -172,6 +355,9 @@ class PushiServer(netius.servers.WSServer):
             socket_id=connection.socket_id,
             channel=channel,
         )
+
+        if channel in connection.channels:
+            connection.channels.remove(channel)
 
         if not self.state:
             return
@@ -186,7 +372,9 @@ class PushiServer(netius.servers.WSServer):
 
     def handle_pusher_latest(self, connection, json_d):
         data = json_d.get("data", {})
-        channel = data.get("channel", None)
+        channel = data.get("channel", None) if isinstance(data, dict) else None
+        if not self.validate_channel(connection, channel):
+            return
         skip = data.get("skip", 0)
         count = data.get("count", 10)
 
@@ -210,9 +398,15 @@ class PushiServer(netius.servers.WSServer):
         connection.send_pushi(json_d)
 
     def handle_event(self, connection, json_d):
+        channel = json_d.get("channel", None)
+        if not self.validate_channel(connection, channel):
+            return
+        if not "data" in json_d:
+            connection.send_error("Missing data", channel=channel)
+            return
+
         data = json_d["data"]
         event = json_d["event"]
-        channel = json_d["channel"]
         echo = json_d.get("echo", False)
         persist = json_d.get("persist", True)
 
@@ -230,9 +424,39 @@ class PushiServer(netius.servers.WSServer):
             owner_id=connection.socket_id,
         )
 
+    def validate_channel(self, connection, channel):
+        """
+        Verifies that the provided channel name is valid, being
+        a non empty string within the name length limit, sending
+        an error to the connection in case it's not.
+
+        :type connection: PushiConnection
+        :param connection: The connection that provided the channel
+        name and that is going to be notified in case of error.
+        :type channel: String
+        :param channel: The name of the channel to be validated.
+        :rtype: bool
+        :return: If the channel name is valid.
+        """
+
+        if not channel or not netius.legacy.is_string(channel):
+            connection.send_error("Invalid or missing channel")
+            return False
+        if self.max_name and len(channel) > self.max_name:
+            connection.send_error("Channel name length limit exceeded", channel=channel)
+            return False
+        return True
+
     def send_socket(self, socket_id, json_d):
         connection = self.sockets[socket_id]
         connection.send_pushi(json_d)
+
+    def _release(self, counts, key):
+        count = counts.get(key, 0) - 1
+        if count > 0:
+            counts[key] = count
+        elif key in counts:
+            del counts[key]
 
 
 if __name__ == "__main__":

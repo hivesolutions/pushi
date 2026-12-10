@@ -203,9 +203,10 @@ class WebHandler(handler.Handler):
                 continue
 
             # schedules the closing of the protocol once the deadline is
-            # reached, as the HTTP client only times out inactive requests,
-            # notice that closing an already finished protocol is a no-op
-            protocol.delay(protocol.close, timeout=timeout)
+            # reached (unless disabled), as the HTTP client only times out
+            # inactive requests, closing a finished protocol is a no-op
+            if timeout:
+                protocol.delay(protocol.close, timeout=timeout)
 
             protocol.bind("message", on_message)
             protocol.bind("finish", on_finish)

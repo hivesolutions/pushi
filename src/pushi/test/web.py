@@ -213,6 +213,28 @@ class WebHandlerTest(unittest.TestCase):
             mock_conf.assert_called_once_with("WEB_TIMEOUT", web.TIMEOUT, cast=int)
             mock_protocol.delay.assert_called_once_with(mock_protocol.close, timeout=3)
 
+    def test_send_to_urls_timeout_disabled(self):
+        """
+        Tests send_to_urls schedules no deadline when the timeout is
+        disabled (zero value), still sending the request.
+        """
+
+        # patches the HTTP client so that no real connection is made
+        with mock.patch("netius.clients.HTTPClient") as mock_client:
+            mock_loop = mock.MagicMock()
+            mock_protocol = mock.MagicMock()
+            mock_client.post_s.return_value = (mock_loop, mock_protocol)
+
+            with mock.patch("appier.conf", return_value=0):
+                result = self.handler.send_to_urls(
+                    "https://example.com/hook", {"event": "ping"}, invalid={}
+                )
+
+            # verifies the request was sent without any deadline
+            self.assertEqual(mock_protocol.delay.called, False)
+            mock_loop.run_forever.assert_called_once_with()
+            self.assertEqual(result["urls"], ["https://example.com/hook"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -293,6 +293,14 @@ class App(base.PushiBase):
         self.instance = self.ident
 
     def reload(self, *args, **kwargs):
+        """
+        Reloads the app from the data source, without scoping the
+        query to the app of the current session.
+
+        :rtype: App
+        :return: The app as currently stored in the data source.
+        """
+
         # reloads the app without scoping the query to the app of the current
         # session (as the base model does), as the app is the root of that
         # scope (its instance is its own identifier) and an app created under

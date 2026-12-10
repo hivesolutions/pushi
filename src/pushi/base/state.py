@@ -270,6 +270,11 @@ class State(appier.Mongo):
         channels = state.socket_channels.get(socket_id, [])
         channels = copy.copy(channels)
         for channel in channels:
+            # skips the channels that the socket has already left, eg: the
+            # peer channels left together with their presence channel
+            if not channel in state.socket_channels.get(socket_id, []):
+                continue
+
             try:
                 self.unsubscribe(connection, app_key, socket_id, channel)
             except Exception as exception:
@@ -552,14 +557,21 @@ class State(appier.Mongo):
         if not channel_data:
             return
 
-        # deletes the channel socket tuple reference from the channel
-        # socket data list, no longer going to be required
-        del state.channel_socket_data[channel_socket]
-
         # retrieves both the information on the user id associated with
         # the channel data and the is peer (channel) boolean flag
         user_id = appier.legacy.UNICODE(channel_data["user_id"])
         is_peer = channel_data.get("peer", False)
+
+        # unsubscribes from the complete set of peer channels associated with
+        # the current presence channel, before deleting its channel data (as
+        # it's required by the operation), this is an expensive operation
+        # controlled by the peer flag that may be set in the channel data
+        if is_peer:
+            self.unsubscribe_peer_all(app_key, connection, channel)
+
+        # deletes the channel socket tuple reference from the channel
+        # socket data list, no longer going to be required
+        del state.channel_socket_data[channel_socket]
 
         # gather information on the channel from the global state object
         # this would include the amount of users the members, current
@@ -597,12 +609,6 @@ class State(appier.Mongo):
         info["conns"] = conns
         info["user_count"] = user_count
         state.channel_info[channel] = info
-
-        # unsubscribes from the complete set of peer channels associated with
-        # the current presence channel, this is an expensive operation controlled
-        # by the peer flat that may be set in the channel data structure
-        if is_peer:
-            self.unsubscribe_peer_all(app_key, connection, channel)
 
         # verifies if the current connection is old in case it's not no operation
         # remain for the unsubscribe operation and so the function may return

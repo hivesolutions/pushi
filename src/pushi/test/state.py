@@ -170,6 +170,27 @@ class StateTest(unittest.TestCase):
         self.assertNotIn("peer-room", self.app_state.channel_sockets)
         self.assertEqual(self.state.app.logger.warning.called, False)
 
+    def test_disconnect_peer_users(self):
+        """
+        Tests that disconnecting a socket of a presence channel with the peer
+        flag cleans up its presence and peer channels with no failure (the peer
+        channels being left together with the presence one).
+        """
+
+        connections = self._subscribe_peers()
+
+        self.state.disconnect(connections["second"], "app_key", "second")
+
+        channels = self.app_state.socket_channels
+        self.assertNotIn("second", channels)
+        self.assertEqual(
+            sorted(channels["first"]), ["peer-room:1&carol", "presence-room"]
+        )
+        self.assertEqual(
+            sorted(channels["third"]), ["peer-room:1&carol", "presence-room"]
+        )
+        self.assertEqual(self.state.app.logger.warning.called, False)
+
     def test_disconnect_no_app(self):
         """
         Tests that disconnecting a socket without app or socket identifier
@@ -303,7 +324,8 @@ class StateTest(unittest.TestCase):
     def test_unsubscribe_peer(self):
         """
         Tests that a (numeric) user leaving a presence channel with the peer
-        flag unsubscribes the remaining users from their peer channels with it.
+        flag leaves its peer channels and unsubscribes the remaining users
+        from their peer channels with it.
         """
 
         connections = self._subscribe_peers()
@@ -313,6 +335,7 @@ class StateTest(unittest.TestCase):
         )
 
         channels = self.app_state.socket_channels
+        self.assertEqual(channels["second"], [])
         self.assertEqual(
             sorted(channels["first"]), ["peer-room:1&carol", "presence-room"]
         )
@@ -324,7 +347,8 @@ class StateTest(unittest.TestCase):
         """
         Tests that the same user identified by a number and by text (eg: by
         different clients) is a single member, the peer channels with it being
-        kept while any of its connections remains subscribed.
+        kept while any of its connections remains subscribed (the departing
+        connection leaving its own).
         """
 
         connections = self._subscribe_peers(
@@ -339,6 +363,7 @@ class StateTest(unittest.TestCase):
         )
 
         channels = self.app_state.socket_channels
+        self.assertEqual(channels["number"], [])
         self.assertEqual(sorted(info["members"].keys()), ["1", "2"])
         self.assertIn("peer-room:1&2", channels["other"])
         self.assertIn("peer-room:1&2", channels["text"])

@@ -48,7 +48,7 @@ MAX_CONNECTIONS_IP = 0
 address, disabled (zero) by default as every client shares the same
 address when the server runs behind a proxy or a load balancer """
 
-MAX_MESSAGE = 65536
+MAX_MESSAGE = 1048576
 """ The default maximum size (in bytes) of a message, also bounding
 the data that is buffered while waiting for the completion of a frame
 and the output that a connection may leave unread while being sent

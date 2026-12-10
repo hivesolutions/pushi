@@ -232,7 +232,7 @@ class PushiServerTest(unittest.TestCase):
         self.assertEqual(self.server.max_connections, 10000)
         self.assertEqual(self.server.max_connections_app, 0)
         self.assertEqual(self.server.max_connections_ip, 0)
-        self.assertEqual(self.server.max_message, 65536)
+        self.assertEqual(self.server.max_message, 1048576)
         self.assertEqual(self.server.max_handshake, 16384)
         self.assertEqual(self.server.max_name, 200)
         self.assertEqual(self.server.max_channels, 1000)

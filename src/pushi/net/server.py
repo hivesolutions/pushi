@@ -355,7 +355,18 @@ class PushiServer(netius.servers.WSServer):
             method = getattr(self, method_name)
         else:
             method = self.handle_event
-        method(connection, json_d)
+
+        # runs the handler, answering the operations refused by the state
+        # (eg: invalid signature or presence data) with an error instead
+        # of dropping the connection, which would make clients reconnect
+        # and retry the same operation (in a loop)
+        try:
+            method(connection, json_d)
+        except RuntimeError as exception:
+            data = json_d.get("data", None)
+            channel = data.get("channel", None) if isinstance(data, dict) else None
+            channel = json_d.get("channel", channel)
+            connection.send_error(str(exception), channel=channel)
 
     def handle_pusher_subscribe(self, connection, json_d):
         data = json_d.get("data", {})

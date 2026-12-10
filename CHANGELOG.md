@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Apple push notifications are delivered again, through the current Apple push service instead of the retired one - [#17](https://github.com/hivesolutions/pushi/issues/17)
 * Repeated direct Apple push notifications to the same device are no longer skipped
-* Malformed WebSocket messages, such as ones without an event or a channel, are answered with an error instead of dropping the connection - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Malformed or refused WebSocket messages, such as ones without a channel or with an invalid signature, are answered with an error instead of dropping the connection - [#20](https://github.com/hivesolutions/pushi/issues/20)
 * Disconnected sockets are fully cleaned up even when leaving one of their channels fails - [#20](https://github.com/hivesolutions/pushi/issues/20)
 * Private channel signatures are verified in constant time - [#20](https://github.com/hivesolutions/pushi/issues/20)
 * Creating an app while authenticated as another app returns the new app instead of failing - [#20](https://github.com/hivesolutions/pushi/issues/20)

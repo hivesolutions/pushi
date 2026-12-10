@@ -718,6 +718,55 @@ class PushiServerTest(unittest.TestCase):
         self.assertEqual(mock_hasattr.called, False)
         self.assertEqual(self.server.handle_event.call_count, 1)
 
+    def test_on_data_ws_refused(self):
+        """
+        Tests that the operations refused by the state (eg: invalid signature)
+        are answered with an error for their channel, keeping the connection
+        open, while other failures are still raised.
+        """
+
+        self.server.state = mock.MagicMock()
+        self.server.state.trigger.side_effect = RuntimeError("Socket is not allowed")
+        self.server.bind(
+            "subscribe",
+            mock.MagicMock(
+                side_effect=RuntimeError("Invalid signature"), oneshot=False
+            ),
+        )
+
+        connection = self._connection()
+        self._establish(connection)
+        self.server.on_data_ws(
+            connection,
+            b'{"event": "pusher:subscribe", "data": {"channel": "private-room"}}',
+        )
+        self.server.on_data_ws(
+            connection, b'{"event": "message", "channel": "global", "data": 1}'
+        )
+
+        errors = [
+            frame
+            for frame in self._frames(connection)
+            if frame["event"] == "pusher:error"
+        ]
+        self.assertEqual(
+            [(frame["channel"], json.loads(frame["data"])) for frame in errors],
+            [
+                ("private-room", dict(message="Invalid signature")),
+                ("global", dict(message="Socket is not allowed")),
+            ],
+        )
+        self.assertEqual(connection.channels, [])
+        self.assertEqual(connection.close.called, False)
+
+        self.server.state.trigger.side_effect = KeyError("channel")
+        self.assertRaises(
+            KeyError,
+            self.server.on_data_ws,
+            connection,
+            b'{"event": "message", "channel": "global", "data": 1}',
+        )
+
     def test_handle_pusher_subscribe(self):
         """
         Tests that a subscription triggers the subscribe event and tracks

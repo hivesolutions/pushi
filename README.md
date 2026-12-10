@@ -118,6 +118,29 @@ SERVER_SSL_CER=/path/to/file.cer \
 python pushi/src/pushi/base/state.py < /dev/null &> ~/pushi.log &
 ```
 
+## Limits
+
+To protect the pushi infra-structure from misbehaving clients the WebSocket server enforces a series of limits, all of them configurable using environment variables, where a zero value disables the limit. The following command runs the server with the default values:
+
+```bash
+PUSHI_MAX_CONNECTIONS=10000 \
+PUSHI_MAX_CONNECTIONS_APP=0 \
+PUSHI_MAX_CONNECTIONS_IP=0 \
+PUSHI_MAX_MESSAGE=65536 \
+PUSHI_MAX_NAME=200 \
+PUSHI_MAX_CHANNELS=1000 \
+PUSHI_RATE_LIMIT=600 \
+PUSHI_RATE_WINDOW=60 \
+WEB_TIMEOUT=10 \
+python pushi/src/pushi/base/state.py < /dev/null &> ~/pushi.log &
+```
+
+The `PUSHI_MAX_CONNECTIONS` value limits the number of connections of the server, `PUSHI_MAX_CONNECTIONS_APP` the connections of each app and `PUSHI_MAX_CONNECTIONS_IP` the connections of each remote address. The per app and per address limits are disabled by default, as anyone holding the (public) app key would be able to exhaust the first one and every client shares the same address when the server runs behind a proxy.
+
+The `PUSHI_MAX_MESSAGE` value limits the size (in bytes) of the messages, `PUSHI_MAX_NAME` the length of the event and channel names, `PUSHI_MAX_CHANNELS` the number of channels that each connection subscribes and `PUSHI_RATE_LIMIT` the number of messages that each connection sends in each window of `PUSHI_RATE_WINDOW` seconds. Clients exceeding these limits receive a `pusher:error` event, while connections holding more incomplete data than the size limit (eg: a huge message still being received) are closed.
+
+The `WEB_TIMEOUT` value defines the maximum amount of time (in seconds) that a Web (Hook) request may take before being closed.
+
 ## Quick Start
 
 ### Client Side

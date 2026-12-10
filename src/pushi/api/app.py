@@ -31,10 +31,10 @@ __license__ = "Apache License, Version 2.0"
 
 class AppAPI(object):
     def create_app(self, name):
-        # runs the post call that will create the app with the provided
-        # name then returns the returning map to the caller method, it
-        # should contain the generated information for the app
-        result = self.post(self.base_url + "apps", auth=False, data_j=dict(name=name))
+        # runs the (authenticated) post call that will create the app with
+        # the provided name then returns the returning map to the caller
+        # method, it should contain the generated information for the app
+        result = self.post(self.base_url + "apps", data_j=dict(name=name))
         return result
 
     def update_app(self, app_id=None, **kwargs):

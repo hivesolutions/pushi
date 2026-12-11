@@ -30,14 +30,14 @@ __license__ = "Apache License, Version 2.0"
 
 import unittest
 
+import appier
+
+import pushi
+
 try:
     from unittest import mock
 except ImportError:
     import mock
-
-import appier
-
-import pushi
 
 
 class BaseTest(unittest.TestCase):

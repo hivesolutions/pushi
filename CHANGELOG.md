@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+*
+
+### Changed
+
+*
+
+### Fixed
+
+*
+
+## [0.7.0] - 2026-12-11
+
+### Added
+
 * Token based authentication for Apple push notifications, using a .p8 key instead of a yearly renewed certificate - [#17](https://github.com/hivesolutions/pushi/issues/17)
 * Configurable limits for WebSocket connections, message size and rate, and subscribed channels, refusing the connections and messages that exceed them - [#20](https://github.com/hivesolutions/pushi/issues/20)
 

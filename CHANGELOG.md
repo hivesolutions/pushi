@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Logging in with missing or invalid credentials is refused with an authentication error instead of a server error
 
 ## [0.7.0] - 2026-12-11
 

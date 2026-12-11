@@ -30,8 +30,82 @@ __license__ = "Apache License, Version 2.0"
 
 import unittest
 
+try:
+    from unittest import mock
+except ImportError:
+    import mock
+
+import appier
+
+import pushi
+
 
 class BaseTest(unittest.TestCase):
 
     def test_basic(self):
         self.assertEqual(1 + 1, 2)
+
+
+class PushiAppTest(unittest.TestCase):
+    """
+    Unit tests for the PushiApp class.
+
+    Tests that the login of an app is refused with an authentication
+    error, never a server one, when its credentials are missing or
+    don't match any app.
+    """
+
+    def setUp(self):
+        """
+        Sets up test fixtures before each test method.
+        """
+
+        # retrieves the authentication method as a plain function, so that
+        # it may be called with a mock app (in both Python 2 and Python 3)
+        self.mock_app = mock.MagicMock()
+        self.auth = pushi.PushiApp.__dict__["auth"]
+
+    def test_auth(self):
+        """
+        Tests that the credentials of an existing app are accepted.
+        """
+
+        with mock.patch("pushi.App") as mock_app:
+            mock_app.get.return_value = mock.MagicMock()
+            self.auth(self.mock_app, app_id="id", app_key="key", app_secret="secret")
+
+        mock_app.get.assert_called_once_with(
+            ident="id", key="key", secret="secret", raise_e=False
+        )
+
+    def test_auth_missing(self):
+        """
+        Tests that a login without (some of) the credentials is refused
+        with an authentication error, without looking for the app.
+        """
+
+        for params in (
+            dict(),
+            dict(app_id="id", app_key="key"),
+            dict(app_id="id", app_key="key", app_secret=""),
+        ):
+            with mock.patch("pushi.App") as mock_app:
+                with self.assertRaises(appier.SecurityError) as context:
+                    self.auth(self.mock_app, **params)
+
+            self.assertEqual(context.exception.code, 403)
+            self.assertEqual(mock_app.get.called, False)
+
+    def test_auth_invalid(self):
+        """
+        Tests that credentials that don't match any app are refused with
+        an authentication error.
+        """
+
+        with mock.patch("pushi.App") as mock_app:
+            mock_app.get.return_value = None
+            with self.assertRaises(appier.SecurityError) as context:
+                self.auth(self.mock_app, app_id="id", app_key="key", app_secret="other")
+
+        self.assertEqual(context.exception.code, 403)
+        self.assertEqual(context.exception.message, "Invalid credentials provided")

@@ -49,10 +49,15 @@ class PushiApp(appier.APIApp):
         info["service"] = server.info_dict()
         return info
 
-    def auth(self, app_id, app_key, app_secret, **kwargs):
-        app = pushi.App.get(ident=app_id, key=app_key, secret=app_secret)
+    def auth(self, app_id=None, app_key=None, app_secret=None, **kwargs):
+        # verifies that the complete set of credentials has been provided
+        # and that they match an existing app, refusing the login with an
+        # authentication error (403) otherwise, instead of a server error
+        if not app_id or not app_key or not app_secret:
+            raise appier.SecurityError(message="Invalid credentials provided", code=403)
+        app = pushi.App.get(ident=app_id, key=app_key, secret=app_secret, raise_e=False)
         if not app:
-            raise RuntimeError("Invalid credentials provided")
+            raise appier.SecurityError(message="Invalid credentials provided", code=403)
 
     def on_login(self, sid, secret, app_id, app_key, app_secret, **kwargs):
         appier.APIApp.on_login(self, sid, secret, **kwargs)

@@ -329,11 +329,16 @@ class PushiServer(netius.servers.WSServer):
             connection.send_error("Message size limit exceeded")
             return
 
+        # decodes the message as JSON, closing the connection in case it's
+        # not possible (eg: close frame with another code) without raising,
+        # as the stack trace of the error would be formatted for every one
         try:
             data = data.decode("utf-8")
             json_d = json.loads(data)
         except Exception:
-            raise netius.DataError("Invalid message received '%s'" % data)
+            self.debug("Invalid message received for '%s'" % connection.socket_id)
+            connection.close()
+            return
 
         # verifies that the message is an object with a valid event name,
         # sending an error otherwise, as the event is used for dispatching

@@ -722,15 +722,21 @@ class PushiServerTest(unittest.TestCase):
 
     def test_on_data_ws_invalid_json(self):
         """
-        Tests that a message that is not valid JSON raises a data error.
+        Tests that a message that is not valid JSON (eg: a close frame with
+        the normal closure code) closes the connection, without raising.
         """
 
-        connection = self._connection()
-        self._establish(connection)
+        self.server.handle_event = mock.MagicMock()
 
-        self.assertRaises(
-            netius.DataError, self.server.on_data_ws, connection, b"invalid"
-        )
+        for message in (b"invalid", b"\x03\xe8", b"\x03\xe8done"):
+            connection = self._connection()
+            self._establish(connection)
+            self.server.on_data_ws(connection, message)
+
+            self.assertEqual(connection.close.call_count, 1)
+            self.assertEqual(len(self._frames(connection)), 1)
+
+        self.assertEqual(self.server.handle_event.called, False)
 
     def test_on_data_ws_event_length(self):
         """

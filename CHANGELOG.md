@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Disconnected sockets are fully cleaned up even when leaving one of their channels fails - [#20](https://github.com/hivesolutions/pushi/issues/20)
 * Private channel signatures are verified in constant time - [#20](https://github.com/hivesolutions/pushi/issues/20)
 * Creating an app while authenticated as another app returns the new app instead of failing - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Connections closed by the client no longer log a warning with a stack trace, handling about three times more connections per second - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ## [0.6.10] - 2026-06-28
 

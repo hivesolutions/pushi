@@ -38,6 +38,12 @@ import pushi
 
 from . import handler
 
+TIMEOUT = 10
+""" The default maximum amount of time (in seconds) that a Web (Hook)
+request may take, after which it's closed, avoiding that an endpoint
+that holds the connection (eg: slowly sending the response) stalls the
+sending of the remaining messages (and of the remaining handlers) """
+
 
 class WebHandler(handler.Handler):
     """
@@ -144,6 +150,10 @@ class WebHandler(handler.Handler):
 
         sent_urls = []
 
+        # retrieves the maximum amount of time that each request may take
+        # (deadline) before being closed, independently of any activity
+        timeout = appier.conf("WEB_TIMEOUT", TIMEOUT, cast=int)
+
         # creates the on message function that is going to be used at the end of
         # the request to be able to close the protocol, this is a clojure and so
         # current local variables will be exposed to the method
@@ -191,6 +201,12 @@ class WebHandler(handler.Handler):
                 )
             else:
                 continue
+
+            # schedules the closing of the protocol once the deadline is
+            # reached (unless disabled), as the HTTP client only times out
+            # inactive requests, closing a finished protocol is a no-op
+            if timeout:
+                protocol.delay(protocol.close, timeout=timeout)
 
             protocol.bind("message", on_message)
             protocol.bind("finish", on_finish)

@@ -10,15 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 * Token based authentication for Apple push notifications, using a .p8 key instead of a yearly renewed certificate - [#17](https://github.com/hivesolutions/pushi/issues/17)
+* Configurable limits for WebSocket connections, message size and rate, and subscribed channels, refusing the connections and messages that exceed them - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ### Changed
 
 * Image built on Python 3.15 (Alpine), up to date and about three times lighter
+* Creating an app now requires authentication - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Web (Hook) requests are closed once a deadline is reached, so a slow endpoint no longer holds up other notifications indefinitely - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ### Fixed
 
 * Apple push notifications are delivered again, through the current Apple push service instead of the retired one - [#17](https://github.com/hivesolutions/pushi/issues/17)
 * Repeated direct Apple push notifications to the same device are no longer skipped
+* WebSocket messages missing their event, channel or data, or refused (eg: with an invalid signature), are answered with an error instead of dropping the connection - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Disconnected sockets are fully cleaned up even when leaving one of their channels fails - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Private channel signatures are verified in constant time - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Creating an app while authenticated as another app returns the new app instead of failing - [#20](https://github.com/hivesolutions/pushi/issues/20)
+* Connections closed by the client no longer log a warning with a stack trace, handling about three times more connections per second - [#20](https://github.com/hivesolutions/pushi/issues/20)
 
 ## [0.6.10] - 2026-06-28
 

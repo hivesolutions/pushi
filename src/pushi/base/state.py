@@ -262,12 +262,60 @@ class State(appier.Mongo):
         # retrieves the current state of the app using the app key and
         # then uses it to retrieve the complete set of channels that the
         # socket is subscribed and then unsubscribe it from them then
-        # removes the reference of the socket in the socket channels map
+        # removes the reference of the socket in the socket channels map,
+        # notice that a failure unsubscribing a channel is logged and does
+        # not stop the cleanup, otherwise the socket would remain subscribed
+        # to the remaining channels (leaking it in the state structures)
         state = self.get_state(app_key=app_key)
         channels = state.socket_channels.get(socket_id, [])
         channels = copy.copy(channels)
         for channel in channels:
-            self.unsubscribe(connection, app_key, socket_id, channel)
+            # skips the channels that the socket has already left, eg: the
+            # peer channels left together with their presence channel
+            if not channel in state.socket_channels.get(socket_id, []):
+                continue
+
+            try:
+                self.unsubscribe(connection, app_key, socket_id, channel)
+            except Exception as exception:
+                self.app.logger.warning(
+                    "Problem unsubscribing '%s' from '%s' on disconnect - %s"
+                    % (socket_id, channel, appier.legacy.UNICODE(exception))
+                )
+
+                # removes the socket from the sockets of the channel and its
+                # channel data, so that no message is sent to the (no longer
+                # existing) socket, as it would fail the sending to the channel
+                sockets = state.channel_sockets.get(channel, [])
+                if socket_id in sockets:
+                    sockets.remove(socket_id)
+                if not sockets and channel in state.channel_sockets:
+                    del state.channel_sockets[channel]
+                channel_socket = (channel, socket_id)
+                channel_data = state.channel_socket_data.pop(channel_socket, None)
+
+                # removes the connection from the presence information of the
+                # channel (if any), so that it's no longer listed as a member,
+                # notice that the remaining members are not notified about it
+                info = state.channel_info.get(channel, {})
+                conns = info.get("conns", [])
+                users = info.get("users", {})
+                user_id = (
+                    appier.legacy.UNICODE(channel_data["user_id"])
+                    if channel_data
+                    else None
+                )
+                user_conns = users.get(user_id, [])
+                if connection in conns:
+                    conns.remove(connection)
+                if connection in user_conns:
+                    user_conns.remove(connection)
+                if user_id in users and not user_conns:
+                    del users[user_id]
+                    info.get("members", {}).pop(user_id, None)
+                    info["user_count"] = info.get("user_count", 1) - 1
+                if info and not conns:
+                    del state.channel_info[channel]
         if socket_id in state.socket_channels:
             del state.socket_channels[socket_id]
 
@@ -318,6 +366,16 @@ class State(appier.Mongo):
         if not is_presence:
             channel_data = None
 
+        # verifies that the channel data (if any) is a map with a valid
+        # (hashable) user id, as it's used to index the members of the
+        # channel, failing before any change is made to the state
+        if channel_data:
+            if not isinstance(channel_data, dict):
+                raise RuntimeError("Invalid channel data")
+            user_id = channel_data.get("user_id", None)
+            if user_id == None or isinstance(user_id, (dict, list)):
+                raise RuntimeError("Invalid channel data")
+
         # verifies if the current connection (by socket id) is already
         # registered to the channel and in case it's unsubscribes the
         # connection from it (avoids duplicated registration)
@@ -359,8 +417,10 @@ class State(appier.Mongo):
             return
 
         # unpacks the information from the channel data, defaulting
-        # some of the values to their fallback values
-        user_id = channel_data["user_id"]
+        # some of the values to their fallback values, using the user id
+        # as text (everywhere), as the same user may be identified by a
+        # number or by text (eg: by different clients)
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
         is_peer = channel_data.get("peer", False)
 
         # "saves" the channel data for the channel socket tuple in the
@@ -449,7 +509,7 @@ class State(appier.Mongo):
             # retrieves the user id of the current channel data for the user
             # in iteration and the uses this value to subscribe it for the
             # peer channel with the current member (that was just added)
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             self.subscribe_peer(app_key, _connection, channel, user_id, _user_id)
 
     def unsubscribe(self, connection, app_key, socket_id, channel):
@@ -482,10 +542,13 @@ class State(appier.Mongo):
             channels.remove(channel)
 
         # retrieves the list of sockets that are subscribed to the defined
-        # channel and removes the current socket from it
+        # channel and removes the current socket from it, removing the
+        # channel entry once no socket remains (avoids leaking channels)
         sockets = state.channel_sockets.get(channel, [])
         if socket_id in sockets:
             sockets.remove(socket_id)
+        if not sockets and channel in state.channel_sockets:
+            del state.channel_sockets[channel]
 
         # tries to retrieve the channel data for the channel socket
         # tuple in case there's none available there's nothing else
@@ -494,14 +557,21 @@ class State(appier.Mongo):
         if not channel_data:
             return
 
+        # retrieves both the information on the user id associated with
+        # the channel data and the is peer (channel) boolean flag
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
+        is_peer = channel_data.get("peer", False)
+
+        # unsubscribes from the complete set of peer channels associated with
+        # the current presence channel, before deleting its channel data (as
+        # it's required by the operation), this is an expensive operation
+        # controlled by the peer flag that may be set in the channel data
+        if is_peer:
+            self.unsubscribe_peer_all(app_key, connection, channel)
+
         # deletes the channel socket tuple reference from the channel
         # socket data list, no longer going to be required
         del state.channel_socket_data[channel_socket]
-
-        # retrieves both the information on the user id associated with
-        # the channel data and the is peer (channel) boolean flag
-        user_id = channel_data["user_id"]
-        is_peer = channel_data.get("peer", False)
 
         # gather information on the channel from the global state object
         # this would include the amount of users the members, current
@@ -539,12 +609,6 @@ class State(appier.Mongo):
         info["conns"] = conns
         info["user_count"] = user_count
         state.channel_info[channel] = info
-
-        # unsubscribes from the complete set of peer channels associated with
-        # the current presence channel, this is an expensive operation controlled
-        # by the peer flat that may be set in the channel data structure
-        if is_peer:
-            self.unsubscribe_peer_all(app_key, connection, channel)
 
         # verifies if the current connection is old in case it's not no operation
         # remain for the unsubscribe operation and so the function may return
@@ -594,7 +658,7 @@ class State(appier.Mongo):
 
             # retrieves the user id for the connection in iteration for the current
             # channel and uses it to subscribe the connection to the peer channel
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             self.unsubscribe_peer(app_key, _connection, channel, user_id, _user_id)
 
     def validate(self, connection, app_key, socket_id, channel):
@@ -620,7 +684,7 @@ class State(appier.Mongo):
 
         # retrieves the user identifier from the channel data of the current
         # connection in the channel
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # uses the channel information to retrieve the list of currently
         # registered connections for the channel, these are going to be
@@ -655,7 +719,7 @@ class State(appier.Mongo):
             # case the user identifier is the same as the current channel's
             # identifiers ignores it (no need to subscribe to our own channel)
             # and then in case it has already been visited also ignores it
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             if _user_id == user_id:
                 continue
             if _user_id in visited:
@@ -681,7 +745,7 @@ class State(appier.Mongo):
 
         # retrieves the user identifier from the channel data of the current
         # connection in the channel
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # uses the channel information to retrieve the list of currently
         # registered connections for the channel, these are going to be
@@ -716,7 +780,7 @@ class State(appier.Mongo):
             # case the user identifier is the same as the current channel's
             # identifiers ignores it (no need to unsubscribe to our own channel)
             # and then in case it has already been visited also ignores it
-            _user_id = _channel_data["user_id"]
+            _user_id = appier.legacy.UNICODE(_channel_data["user_id"])
             if _user_id == user_id:
                 continue
             if _user_id in visited:
@@ -792,6 +856,11 @@ class State(appier.Mongo):
         if not channel.startswith("peer-"):
             return False
 
+        # in case the channel is not a valid (generated) peer channel, with
+        # both the base and the peers parts, the socket is not eligible
+        if not ":" in channel:
+            return False
+
         # splits the channel into the base and tail parts and then extracts
         # both the base channel name and the peers list for processing
         base, tail = channel.split(":", 1)
@@ -810,7 +879,7 @@ class State(appier.Mongo):
         channel_data = state.channel_socket_data.get(channel_socket)
         if not channel_data:
             return False
-        user_id = channel_data["user_id"]
+        user_id = appier.legacy.UNICODE(channel_data["user_id"])
 
         # returns the final boolean value for the presence testing of the
         # user id value in the peers list (as expected)
@@ -1242,7 +1311,15 @@ class State(appier.Mongo):
         digest = structure.hexdigest()
         auth_v = "%s:%s" % (app_key, digest)
 
-        if not auth == auth_v:
+        # compares the provided auth with the expected one in constant time
+        # (avoids timing attacks), a non string auth is considered invalid
+        auth = auth if appier.legacy.is_string(auth) else ""
+        try:
+            auth = appier.legacy.bytes(auth, encoding="utf-8", force=True)
+        except UnicodeError:
+            raise RuntimeError("Invalid signature")
+        auth_v = appier.legacy.bytes(auth_v, encoding="utf-8", force=True)
+        if not hmac.compare_digest(auth, auth_v):
             raise RuntimeError("Invalid signature")
 
     def verify_presence(self, app_id, socket_id, channel):

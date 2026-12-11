@@ -292,6 +292,28 @@ class App(base.PushiBase):
 
         self.instance = self.ident
 
+    def reload(self, *args, **kwargs):
+        """
+        Reloads the app from the data source, without scoping the
+        query to the app of the current session.
+
+        :rtype: App
+        :return: The app as currently stored in the data source.
+        """
+
+        # reloads the app without scoping the query to the app of the current
+        # session (as the base model does), as the app is the root of that
+        # scope (its instance is its own identifier) and an app created under
+        # the session of another app (eg: through the API client) would not
+        # be found by the reload that runs after its creation
+        is_new = self.is_new()
+        if is_new:
+            raise appier.OperationalError(
+                message="Can't reload a new model entity", code=412
+            )
+        cls = self.__class__
+        return super(base.PushiBase, cls).get(cls, _id=self._id, *args, **kwargs)
+
     @appier.operation(
         name="Generate VAPID",
         description="""Generates a new VAPID key pair for Web Push notifications,

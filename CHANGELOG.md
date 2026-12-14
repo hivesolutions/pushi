@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+*
+
+### Fixed
+
+*
+
+## [0.7.2] - 2026-12-14
+
+### Changed
+
 * Jobs and steps of the continuous integration named and laid out as the ones of omni
 
 ### Fixed

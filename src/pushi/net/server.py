@@ -34,6 +34,8 @@ import json
 
 import netius.servers
 
+from . import errors
+
 MAX_CONNECTIONS = 10000
 """ The default maximum number of connections that the server
 accepts at the same time, a zero value disables the limit """
@@ -80,17 +82,6 @@ RATE_WINDOW = 60
 limit the number of messages sent by a connection """
 
 
-class ClientError(RuntimeError):
-    """
-    Error caused by an invalid request of a client (eg: a handshake
-    with no valid app key), an expected error that is logged at the
-    debug level only, as a misconfigured client retrying the request
-    would otherwise flood the logs with warnings.
-    """
-
-    pass
-
-
 class PushiConnection(netius.servers.WSConnection):
     def __init__(self, *args, **kwargs):
         netius.servers.WSConnection.__init__(self, *args, **kwargs)
@@ -130,7 +121,7 @@ class PushiConnection(netius.servers.WSConnection):
         # of a crawler) and so an error of the client
         socket_key = self.headers.get("sec-websocket-key", None)
         if not socket_key:
-            raise ClientError("No socket key found in headers")
+            raise errors.ClientError("No socket key found in headers")
         return netius.servers.WSConnection.accept_key(self)
 
     def send_pushi(self, json_d):
@@ -192,9 +183,9 @@ class PushiConnection(netius.servers.WSConnection):
         if not is_unicode:
             app_key = app_key.decode("utf-8")
         if not app_key:
-            raise ClientError("Invalid app key loaded")
+            raise errors.ClientError("Invalid app key loaded")
         if not len(app_key) == 64:
-            raise ClientError("Invalid app key length")
+            raise errors.ClientError("Invalid app key length")
         self.app_key = app_key
 
 
@@ -298,7 +289,7 @@ class PushiServer(netius.servers.WSServer):
         # are expected ones, logged at the debug level (with no stack) as
         # the connection is closed, as a misconfigured client that keeps
         # retrying would otherwise flood the logs with warnings
-        if isinstance(exception, ClientError):
+        if isinstance(exception, errors.ClientError):
             self.on_expected(exception, connection)
             return
         netius.servers.WSServer.on_exception(self, exception, connection)

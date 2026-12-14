@@ -39,6 +39,7 @@ except ImportError:
 import netius
 import netius.common
 
+from pushi.net import errors
 from pushi.net import server
 
 
@@ -121,7 +122,7 @@ class PushiConnectionTest(unittest.TestCase):
         self.assertEqual(self.connection.accept_key(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
 
         del self.connection.headers["sec-websocket-key"]
-        self.assertRaises(server.ClientError, self.connection.accept_key)
+        self.assertRaises(errors.ClientError, self.connection.accept_key)
 
     def test_send_error(self):
         """
@@ -482,7 +483,7 @@ class PushiServerTest(unittest.TestCase):
         self.server.on_connection_c(connection)
 
         self.assertRaises(
-            server.ClientError,
+            errors.ClientError,
             self.server.on_data,
             connection,
             b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -499,7 +500,7 @@ class PushiServerTest(unittest.TestCase):
         """
 
         connection = self._connection()
-        exception = server.ClientError("Invalid app key loaded")
+        exception = errors.ClientError("Invalid app key loaded")
 
         with mock.patch.object(self.server, "debug") as debug:
             with mock.patch.object(self.server, "warning") as warning:
@@ -642,7 +643,7 @@ class PushiServerTest(unittest.TestCase):
             self.server.on_connection_c(connection)
             connection.path = path
 
-            self.assertRaises(server.ClientError, self.server.on_handshake, connection)
+            self.assertRaises(errors.ClientError, self.server.on_handshake, connection)
             self.assertEqual(connection.app_key, None)
         self.assertEqual(self.server.app_key_count, {})
 

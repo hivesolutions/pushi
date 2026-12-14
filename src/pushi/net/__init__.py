@@ -29,4 +29,5 @@ from . import client
 from . import server
 
 from .client import PushiClient
+from .errors import ClientError
 from .server import PushiServer

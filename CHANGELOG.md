@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 * Connections refused for an error of the client, such as a missing app key, are no longer logged as warnings with their stack
+* Branch names are no longer run as shell code when tagging the Docker images
 
 ## [0.7.1] - 2026-12-11
 

@@ -53,11 +53,10 @@ jobs:
         id: set_vars
         run: |
           echo "build_date=$(date +%s)" >> $GITHUB_OUTPUT
-          if [[ "${{ github.ref_name }}" == "master" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/master" ]]; then
             base_tag="latest"
           else
-            ref_name=${{ github.ref_name }}
-            BRANCH_NAME=${ref_name//\//_}
+            BRANCH_NAME=${GITHUB_REF_NAME//\//_}
             base_tag="$BRANCH_NAME"
           fi
           echo "tag=${base_tag}${{ inputs.tag_suffix }}" >> $GITHUB_OUTPUT

@@ -52,14 +52,14 @@ jobs:
       - name: Set build variables
         id: set_vars
         run: |
-          echo "build_date=$(date +%s)" >> $GITHUB_OUTPUT
+          echo "build_date=$(date +%s)" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == "refs/heads/master" ]]; then
             base_tag="latest"
           else
             BRANCH_NAME=${GITHUB_REF_NAME//\//_}
             base_tag="$BRANCH_NAME"
           fi
-          echo "tag=${base_tag}${{ inputs.tag_suffix }}" >> $GITHUB_OUTPUT
+          echo "tag=${base_tag}${{ inputs.tag_suffix }}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@v7

@@ -80,6 +80,17 @@ RATE_WINDOW = 60
 limit the number of messages sent by a connection """
 
 
+class ClientError(RuntimeError):
+    """
+    Error caused by an invalid request of a client (eg: a handshake
+    with no valid app key), an expected error that is logged at the
+    debug level only, as a misconfigured client retrying the request
+    would otherwise flood the logs with warnings.
+    """
+
+    pass
+
+
 class PushiConnection(netius.servers.WSConnection):
     def __init__(self, *args, **kwargs):
         netius.servers.WSConnection.__init__(self, *args, **kwargs)
@@ -112,6 +123,15 @@ class PushiConnection(netius.servers.WSConnection):
         netius.servers.WSConnection.do_handshake(self)
         self.buffer_s = sum(len(value) for value in self.buffer_l)
         self.handshake_s = buffer_s - self.buffer_s
+
+    def accept_key(self):
+        # verifies that the handshake request carries the socket key, as a
+        # request without it is not a websocket one (eg: a plain HTTP request
+        # of a crawler) and so an error of the client
+        socket_key = self.headers.get("sec-websocket-key", None)
+        if not socket_key:
+            raise ClientError("No socket key found in headers")
+        return netius.servers.WSConnection.accept_key(self)
 
     def send_pushi(self, json_d):
         data = json.dumps(json_d)
@@ -172,9 +192,9 @@ class PushiConnection(netius.servers.WSConnection):
         if not is_unicode:
             app_key = app_key.decode("utf-8")
         if not app_key:
-            raise RuntimeError("Invalid app key loaded")
+            raise ClientError("Invalid app key loaded")
         if not len(app_key) == 64:
-            raise RuntimeError("Invalid app key length")
+            raise ClientError("Invalid app key length")
         self.app_key = app_key
 
 
@@ -272,6 +292,16 @@ class PushiServer(netius.servers.WSServer):
         if limit and connection.buffer_s > limit:
             self.debug("Buffer limit reached for '%s'" % connection.socket_id)
             connection.close()
+
+    def on_exception(self, exception, connection):
+        # the errors of the clients (eg: a handshake with no valid app key)
+        # are expected ones, logged at the debug level (with no stack) as
+        # the connection is closed, as a misconfigured client that keeps
+        # retrying would otherwise flood the logs with warnings
+        if isinstance(exception, ClientError):
+            self.on_expected(exception, connection)
+            return
+        netius.servers.WSServer.on_exception(self, exception, connection)
 
     def build_connection(self, socket, address, ssl=False):
         return PushiConnection(self, socket, address, ssl=ssl)

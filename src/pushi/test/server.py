@@ -110,6 +110,19 @@ class PushiConnectionTest(unittest.TestCase):
         self.assertEqual(self.connection.buffer_s, 9)
         self.assertEqual(self.connection.handshake_s, 42)
 
+    def test_accept_key(self):
+        """
+        Tests that the accept key is computed from the socket key of the
+        handshake request, and that a request without it (not a websocket
+        one) is refused as an error of the client.
+        """
+
+        self.connection.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+        self.assertEqual(self.connection.accept_key(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+        del self.connection.headers["sec-websocket-key"]
+        self.assertRaises(server.ClientError, self.connection.accept_key)
+
     def test_send_error(self):
         """
         Tests that an error is sent as a Pusher error event, with an empty
@@ -457,6 +470,67 @@ class PushiServerTest(unittest.TestCase):
         self.server.on_data(connection, frame[:100000])
         self.assertEqual(connection.close.called, False)
 
+    def test_on_data_handshake_key(self):
+        """
+        Tests that a request that is not a websocket handshake (with no
+        socket key) is refused as an error of the client, before sending
+        the handshake response or loading the app.
+        """
+
+        connection = self._connection()
+        connection.send = mock.MagicMock()
+        self.server.on_connection_c(connection)
+
+        self.assertRaises(
+            server.ClientError,
+            self.server.on_data,
+            connection,
+            b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        self.assertEqual(connection.send.called, False)
+        self.assertEqual(connection.app_key, None)
+        self.assertEqual(self.server.app_key_count, {})
+
+    def test_on_exception(self):
+        """
+        Tests that an error of a client is handled as an expected one,
+        logged at the debug level (with no stack) as the connection is
+        closed, instead of as a warning.
+        """
+
+        connection = self._connection()
+        exception = server.ClientError("Invalid app key loaded")
+
+        with mock.patch.object(self.server, "debug") as debug:
+            with mock.patch.object(self.server, "warning") as warning:
+                self.server.on_exception(exception, connection)
+
+        debug.assert_called_once_with(exception)
+        self.assertEqual(warning.called, False)
+        self.assertEqual(connection.close.call_count, 1)
+        self.assertEqual(
+            connection.close.call_args[1]["error"], "Invalid app key loaded"
+        )
+
+    def test_on_exception_other(self):
+        """
+        Tests that any other error (not of a client) is still logged as a
+        warning with its stack, as the connection is closed.
+        """
+
+        connection = self._connection()
+        exception = RuntimeError("Unexpected error")
+
+        with mock.patch.object(self.server, "debug") as debug:
+            with mock.patch.object(self.server, "warning") as warning:
+                with mock.patch.object(self.server, "log_stack") as log_stack:
+                    self.server.on_exception(exception, connection)
+
+        warning.assert_called_once_with(exception, stack=True)
+        self.assertEqual(log_stack.call_count, 1)
+        self.assertEqual(debug.called, False)
+        self.assertEqual(connection.close.call_count, 1)
+
     def test_on_handshake(self):
         """
         Tests that a handshake loads the app key, accounts the connection
@@ -558,16 +632,18 @@ class PushiServerTest(unittest.TestCase):
 
     def test_on_handshake_invalid(self):
         """
-        Tests that a handshake with an invalid app key fails without
-        accounting the connection for any app.
+        Tests that a handshake with an invalid (or missing) app key fails
+        as an error of the client, without accounting the connection for
+        any app.
         """
 
-        connection = self._connection()
-        self.server.on_connection_c(connection)
-        connection.path = "/app/invalid"
+        for path in ("/app/invalid", "/app/"):
+            connection = self._connection()
+            self.server.on_connection_c(connection)
+            connection.path = path
 
-        self.assertRaises(RuntimeError, self.server.on_handshake, connection)
-        self.assertEqual(connection.app_key, None)
+            self.assertRaises(server.ClientError, self.server.on_handshake, connection)
+            self.assertEqual(connection.app_key, None)
         self.assertEqual(self.server.app_key_count, {})
 
     def test_on_data_ws(self):

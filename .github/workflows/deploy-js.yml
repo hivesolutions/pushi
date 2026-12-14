@@ -1,11 +1,12 @@
-name: Deploy Workflow (JS)
+name: Deploy JS Workflow
 on:
   push:
     tags:
       - "*"
+
 jobs:
-  build:
-    name: Deploy
+  deploy:
+    name: Deploy Package
     timeout-minutes: 10
     strategy:
       matrix:
@@ -15,20 +16,26 @@ jobs:
     defaults:
       run:
         working-directory: js
+
     steps:
-      - name: Checkout code from repository
+      - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: true
-      - name: Print Node.js information
+
+      - name: Show Node.js version
         run: node --version
+
       - name: Install dependencies
         run: npm install
-      - name: Verify Javascript code linting
+
+      - name: Check linting
         run: npm run lint
+
       - name: Run tests
         run: npm test
-      - name: Deploy package to NPM
+
+      - name: Publish to NPM
         run: |
           echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
           npm publish --access public

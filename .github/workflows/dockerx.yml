@@ -6,6 +6,7 @@ on:
     branches-ignore:
       - none
   workflow_dispatch:
+
 jobs:
   fast:
     name: Fast (${{ matrix.config.dockerfile }})
@@ -23,6 +24,7 @@ jobs:
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
   full:
     name: Full (${{ matrix.config.dockerfile }})
     strategy:
@@ -39,13 +41,16 @@ jobs:
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
   trigger-deploy-pushi:
     name: Trigger pushi deployment
     needs: fast
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+
     steps:
-      - uses: hivesolutions/deploy-action@v1
+      - name: Trigger deployment
+        uses: hivesolutions/deploy-action@v1
         with:
           repository: hivesolutions/infra-bemisc
           service: pushi

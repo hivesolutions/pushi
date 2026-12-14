@@ -1,5 +1,7 @@
 name: Main Workflow
-on: [push]
+on:
+  push:
+
 jobs:
   build:
     name: Build
@@ -21,26 +23,41 @@ jobs:
         ]
     runs-on: ubuntu-latest
     container: python:${{ matrix.python-version }}
+
     steps:
-      - uses: actions/checkout@v6
-      - run: python --version
-      - run: |
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Show Python version
+        run: python --version
+
+      - name: Install dependencies
+        if: matrix.python-version != '2.7'
+        run: |
           pip install -r requirements.txt
           pip install -r extra.txt
-        if: matrix.python-version != '2.7'
-      - run: |
+
+      - name: Install Python 2 dependencies
+        if: matrix.python-version == '2.7'
+        run: |
           pip install -r requirements.py2.txt
           pip install -r extra.py2.txt
-        if: matrix.python-version == '2.7'
-      - run: |
+
+      - name: Check formatting
+        if: matrix.python-version == '3.15'
+        run: |
           pip install black
           black . --check
-        if: matrix.python-version == '3.15'
-      - run: |
+
+      - name: Run tests
+        run: |
           pip install pytest
           pytest
-      - run: python setup.py test
+
+      - name: Run setup.py tests
         if: ${{ !contains(fromJson('["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "latest"]'), matrix.python-version) }}
+        run: python setup.py test
+
   build-pypy:
     name: Build PyPy
     strategy:
@@ -48,24 +65,37 @@ jobs:
         python-version: [2.7]
     runs-on: ubuntu-latest
     container: pypy:${{ matrix.python-version }}
-    steps:
-      - uses: actions/checkout@v6
-      - run: pypy --version
 
-      - run: |
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Show PyPy version
+        run: pypy --version
+
+      - name: Install dependencies
+        if: matrix.python-version != '2.7'
+        run: |
           pip install -r requirements.txt
           pip install -r extra.txt
-        if: matrix.python-version != '2.7'
-      - run: |
+
+      - name: Install Python 2 dependencies
+        if: matrix.python-version == '2.7'
+        run: |
           pip install -r requirements.py2.txt
           pip install -r extra.py2.txt
-        if: matrix.python-version == '2.7'
-      - run: |
+
+      - name: Check formatting
+        if: matrix.python-version == '3.15'
+        run: |
           pip install black
           black . --check
-        if: matrix.python-version == '3.15'
-      - run: |
+
+      - name: Run tests
+        run: |
           pip install pytest
           pytest
-      - run: pypy setup.py test
+
+      - name: Run setup.py tests
         if: ${{ !contains(fromJson('["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "latest"]'), matrix.python-version) }}
+        run: pypy setup.py test

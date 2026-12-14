@@ -109,9 +109,14 @@ class PushiConnection(netius.servers.WSConnection):
         # runs the handshake and then re-calculates the size of the buffer,
         # as the handshake replaces the buffer with the data that remains
         # after the handshake request (at most one value), keeping the size
-        # of the handshake request (to be verified against its limit)
+        # of the handshake request (to be verified against its limit), a
+        # request that can't be parsed (eg: with no valid request line) being
+        # an error of the client
         buffer_s = self.buffer_s
-        netius.servers.WSConnection.do_handshake(self)
+        try:
+            netius.servers.WSConnection.do_handshake(self)
+        except ValueError:
+            raise errors.ClientError("Invalid handshake request")
         self.buffer_s = sum(len(value) for value in self.buffer_l)
         self.handshake_s = buffer_s - self.buffer_s
 

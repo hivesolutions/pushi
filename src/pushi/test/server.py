@@ -111,6 +111,18 @@ class PushiConnectionTest(unittest.TestCase):
         self.assertEqual(self.connection.buffer_s, 9)
         self.assertEqual(self.connection.handshake_s, 42)
 
+    def test_do_handshake_invalid(self):
+        """
+        Tests that a handshake request that can't be parsed (with no valid
+        request line) is refused as an error of the client, leaving the
+        handshake incomplete.
+        """
+
+        self.connection.add_buffer(b"INVALID\r\nHost: localhost\r\n\r\n")
+
+        self.assertRaises(errors.ClientError, self.connection.do_handshake)
+        self.assertEqual(self.connection.handshake, False)
+
     def test_accept_key(self):
         """
         Tests that the accept key is computed from the socket key of the
@@ -120,6 +132,9 @@ class PushiConnectionTest(unittest.TestCase):
 
         self.connection.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
         self.assertEqual(self.connection.accept_key(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+        self.connection.headers["sec-websocket-key"] = ""
+        self.assertRaises(errors.ClientError, self.connection.accept_key)
 
         del self.connection.headers["sec-websocket-key"]
         self.assertRaises(errors.ClientError, self.connection.accept_key)
@@ -470,6 +485,35 @@ class PushiServerTest(unittest.TestCase):
         frame = netius.common.encode_ws(b"a" * 200000, mask=True)
         self.server.on_data(connection, frame[:100000])
         self.assertEqual(connection.close.called, False)
+
+    def test_on_data_handshake(self):
+        """
+        Tests that a websocket handshake request is answered with the accept
+        key of its socket key, establishing the connection for the app.
+        """
+
+        connection = self._connection()
+        connection.send = mock.MagicMock()
+        self.server.on_connection_c(connection)
+
+        self.server.on_data(
+            connection,
+            b"GET /app/"
+            + self.app_key.encode("utf-8")
+            + b" HTTP/1.1\r\nHost: localhost\r\n"
+            + b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+
+        response = connection.send.call_args[0][0]
+        response = response if isinstance(response, str) else response.decode("utf-8")
+        self.assertEqual(response.startswith("HTTP/1.1 101 Switching Protocols"), True)
+        self.assertEqual(
+            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" in response, True
+        )
+        self.assertEqual(connection.app_key, self.app_key)
+        self.assertEqual(self.server.app_key_count, {self.app_key: 1})
+        frames = self._frames(connection)
+        self.assertEqual(frames[0]["event"], "pusher:connection_established")
 
     def test_on_data_handshake_key(self):
         """

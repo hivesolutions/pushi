@@ -3,37 +3,54 @@ on:
   push:
     tags:
       - "*"
+
 jobs:
-  build:
-    name: Build
+  deploy:
+    name: Deploy Package
     strategy:
       matrix:
         python-version: [3.13]
     runs-on: ubuntu-latest
     container: python:${{ matrix.python-version }}
+
     steps:
-      - uses: actions/checkout@v6
-      - run: python --version
-      - run: |
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Show Python version
+        run: python --version
+
+      - name: Install dependencies
+        if: matrix.python-version != '2.7'
+        run: |
           pip install -r requirements.txt
           pip install -r extra.txt
           pip install --upgrade setuptools
-        if: matrix.python-version != '2.7'
-      - run: |
+
+      - name: Install Python 2 dependencies
+        if: matrix.python-version == '2.7'
+        run: |
           pip install -r requirements.py2.txt
           pip install -r extra.py2.txt
           pip install --upgrade setuptools
-        if: matrix.python-version == '2.7'
-      - run: |
+
+      - name: Run tests
+        run: |
           pip install pytest
           pytest
-      - run: python setup.py test
+
+      - name: Run setup.py tests
         if: ${{ !contains(fromJson('["3.9", "3.10", "3.11", "3.12", "3.13", "latest"]'), matrix.python-version) }}
-      - run: |
+        run: python setup.py test
+
+      - name: Check formatting
+        if: matrix.python-version == '3.13'
+        run: |
           pip install black
           black . --check
-        if: matrix.python-version == '3.13'
-      - run: |
+
+      - name: Build and publish to PyPI
+        run: |
           pip install twine build
           python -m build
           cp README.md lib/README.md

@@ -1,8 +1,9 @@
-name: Main Workflow (JS)
+name: Main JS Workflow
 on:
   push:
   schedule:
     - cron: "0 0 * * 0"
+
 jobs:
   build:
     name: Build
@@ -15,16 +16,21 @@ jobs:
     defaults:
       run:
         working-directory: js
+
     steps:
-      - name: Checkout code from repository
+      - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: true
-      - name: Print Node.js information
+
+      - name: Show Node.js version
         run: node --version
+
       - name: Install dependencies
         run: npm install
-      - name: Verify Javascript code linting
+
+      - name: Check linting
         run: npm run lint
+
       - name: Run tests
         run: npm test

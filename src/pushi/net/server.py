@@ -34,6 +34,8 @@ import json
 
 import netius.servers
 
+from . import errors
+
 MAX_CONNECTIONS = 10000
 """ The default maximum number of connections that the server
 accepts at the same time, a zero value disables the limit """
@@ -107,11 +109,25 @@ class PushiConnection(netius.servers.WSConnection):
         # runs the handshake and then re-calculates the size of the buffer,
         # as the handshake replaces the buffer with the data that remains
         # after the handshake request (at most one value), keeping the size
-        # of the handshake request (to be verified against its limit)
+        # of the handshake request (to be verified against its limit), a
+        # request that can't be parsed (eg: with no valid request line) being
+        # an error of the client
         buffer_s = self.buffer_s
-        netius.servers.WSConnection.do_handshake(self)
+        try:
+            netius.servers.WSConnection.do_handshake(self)
+        except ValueError:
+            raise errors.ClientError("Invalid handshake request")
         self.buffer_s = sum(len(value) for value in self.buffer_l)
         self.handshake_s = buffer_s - self.buffer_s
+
+    def accept_key(self):
+        # verifies that the handshake request carries the socket key, as a
+        # request without it is not a websocket one (eg: a plain HTTP request
+        # of a crawler) and so an error of the client
+        socket_key = self.headers.get("sec-websocket-key", None)
+        if not socket_key:
+            raise errors.ClientError("No socket key found in headers")
+        return netius.servers.WSConnection.accept_key(self)
 
     def send_pushi(self, json_d):
         data = json.dumps(json_d)
@@ -172,9 +188,9 @@ class PushiConnection(netius.servers.WSConnection):
         if not is_unicode:
             app_key = app_key.decode("utf-8")
         if not app_key:
-            raise RuntimeError("Invalid app key loaded")
+            raise errors.ClientError("Invalid app key loaded")
         if not len(app_key) == 64:
-            raise RuntimeError("Invalid app key length")
+            raise errors.ClientError("Invalid app key length")
         self.app_key = app_key
 
 
@@ -272,6 +288,16 @@ class PushiServer(netius.servers.WSServer):
         if limit and connection.buffer_s > limit:
             self.debug("Buffer limit reached for '%s'" % connection.socket_id)
             connection.close()
+
+    def on_exception(self, exception, connection):
+        # the errors of the clients (eg: a handshake with no valid app key)
+        # are expected ones, logged at the debug level (with no stack) as
+        # the connection is closed, as a misconfigured client that keeps
+        # retrying would otherwise flood the logs with warnings
+        if isinstance(exception, errors.ClientError):
+            self.on_expected(exception, connection)
+            return
+        netius.servers.WSServer.on_exception(self, exception, connection)
 
     def build_connection(self, socket, address, ssl=False):
         return PushiConnection(self, socket, address, ssl=ssl)

@@ -40,7 +40,7 @@ class SocketController(appier.Controller):
 
         sockets = []
 
-        for socket_id, channel in state.socket_channels.iteritems():
+        for socket_id, channel in state.socket_channels.items():
             socket = dict(socket_id=socket_id, channel=channel)
             sockets.append(socket)
 

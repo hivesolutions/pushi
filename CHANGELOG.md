@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Web (Hook) requests verify the TLS certificate of the endpoint by default, disable it with `WEB_SSL_VERIFY` for endpoints with private certificates, and log failed requests instead of reporting them as sent - [#22](https://github.com/hivesolutions/pushi/issues/22)
 
 ## [0.7.2] - 2026-12-14
 

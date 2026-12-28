@@ -133,6 +133,7 @@ PUSHI_MAX_CHANNELS=1000 \
 PUSHI_RATE_LIMIT=0 \
 PUSHI_RATE_WINDOW=60 \
 WEB_TIMEOUT=10 \
+WEB_SSL_VERIFY=1 \
 python pushi/src/pushi/base/state.py < /dev/null &> ~/pushi.log &
 ```
 
@@ -141,6 +142,8 @@ The `PUSHI_MAX_CONNECTIONS` value limits the number of connections of the server
 The `PUSHI_MAX_MESSAGE` value limits the size (in bytes) of the messages, `PUSHI_MAX_HANDSHAKE` the size of the handshake, `PUSHI_MAX_NAME` the length of the event names and of the names of the channels being subscribed, `PUSHI_MAX_CHANNELS` the number of channels that each connection subscribes and `PUSHI_RATE_LIMIT` the number of messages that each connection sends in each window of `PUSHI_RATE_WINDOW` seconds (not counting the subscriptions). The rate limit is disabled by default, as some clients send a message for each line of an output stream. Clients exceeding these limits receive a `pusher:error` event, while connections holding more incomplete data than the size limits (eg: a huge message still being received) or leaving their errors unread are closed.
 
 The `WEB_TIMEOUT` value defines the maximum amount of time (in seconds) that a Web (Hook) request may take before being closed, with a zero value letting requests run until the HTTP client times them out for inactivity.
+
+The `WEB_SSL_VERIFY` value controls whether the TLS certificate presented by a Web (Hook) endpoint is verified, being enabled by default. Set it to zero to allow endpoints using private or self signed certificates. Failed Web (Hook) requests, such as one to an endpoint with an invalid certificate, are logged and left out of the sent URLs so that they can be retried.
 
 ## Quick Start
 

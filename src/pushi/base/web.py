@@ -44,6 +44,11 @@ request may take, after which it's closed, avoiding that an endpoint
 that holds the connection (eg: slowly sending the response) stalls the
 sending of the remaining messages (and of the remaining handlers) """
 
+SSL_VERIFY = True
+""" The default value for the verification of the TLS certificates
+presented by the Web (Hook) endpoints, disabling it allows endpoints
+using private or self signed certificates """
+
 
 class WebHandler(handler.Handler):
     """
@@ -149,21 +154,15 @@ class WebHandler(handler.Handler):
             request_headers.update(headers)
 
         sent_urls = []
+        failed_urls = []
 
         # retrieves the maximum amount of time that each request may take
         # (deadline) before being closed, independently of any activity
         timeout = appier.conf("WEB_TIMEOUT", TIMEOUT, cast=int)
 
-        # creates the on message function that is going to be used at the end of
-        # the request to be able to close the protocol, this is a clojure and so
-        # current local variables will be exposed to the method
-        def on_message(protocol, parser, message):
-            protocol.close()
-
-        # creates the on finish function that will be responsible for the stopping
-        # of the loop as defined by the Web (Hook) implementation
-        def on_finish(protocol):
-            netius.compat_loop(loop).stop()
+        # retrieves the flag that controls the verification of the
+        # SSL certificates provided by the webhook endpoints
+        ssl_verify = appier.conf("WEB_SSL_VERIFY", SSL_VERIFY, cast=bool)
 
         # iterates over the complete set of URLs that are going to
         # be notified about the message, each of them is going to
@@ -185,22 +184,45 @@ class WebHandler(handler.Handler):
             method_upper = method.upper()
             if method_upper == "POST":
                 loop, protocol = netius.clients.HTTPClient.post_s(
-                    url, headers=request_headers, data=data
+                    url, headers=request_headers, data=data, ssl_verify=ssl_verify
                 )
             elif method_upper == "GET":
                 loop, protocol = netius.clients.HTTPClient.get_s(
-                    url, headers=request_headers
+                    url, headers=request_headers, ssl_verify=ssl_verify
                 )
             elif method_upper == "PUT":
                 loop, protocol = netius.clients.HTTPClient.put_s(
-                    url, headers=request_headers, data=data
+                    url, headers=request_headers, data=data, ssl_verify=ssl_verify
                 )
             elif method_upper == "DELETE":
                 loop, protocol = netius.clients.HTTPClient.delete_s(
-                    url, headers=request_headers
+                    url, headers=request_headers, ssl_verify=ssl_verify
                 )
             else:
                 continue
+
+            # creates the state of the current request, so that failures
+            # like TLS certificate verification errors, refused connections
+            # or timeouts are detected and logged instead of silently
+            # reporting the URL as successfully notified
+            state = dict(received=False, error=None)
+
+            # creates the on message function that is going to be used at the end of
+            # the request to be able to close the protocol, this is a closure and so
+            # current local variables will be exposed to the method
+            def on_message(protocol, parser, message):
+                state["received"] = True
+                protocol.close()
+
+            # creates the on finish function that will be responsible for the stopping
+            # of the loop as defined by the Web (Hook) implementation
+            def on_finish(protocol):
+                netius.compat_loop(loop).stop()
+
+            # creates the on error function that records the error that occurred
+            # while sending the request, so that it may be logged
+            def on_error(loop_, connection, error):
+                state["error"] = error
 
             # schedules the closing of the protocol once the deadline is
             # reached (unless disabled), as the HTTP client only times out
@@ -210,14 +232,35 @@ class WebHandler(handler.Handler):
 
             protocol.bind("message", on_message)
             protocol.bind("finish", on_finish)
-            loop.run_forever()
+            loop.bind("error", on_error, oneshot=True)
+            try:
+                loop.run_forever()
+            finally:
+                loop.unbind("error", on_error)
+
+            # in case no response was received the request failed, so the
+            # error is logged and the URL is not marked as sent, allowing
+            # it to be retried later
+            if not state["received"]:
+                error = state["error"]
+                reason = str(error) if error else "no response received"
+                self.logger.warning(
+                    "Failed to send %s request to '%s' - %s" % (method, url, reason)
+                )
+                failed_urls.append(url)
+                continue
 
             # adds the current URL to the list of invalid items for
             # the current message sending stream
             invalid[url] = True
             sent_urls.append(url)
 
-        return dict(success=True, urls=sent_urls, method=method)
+        return dict(
+            success=not failed_urls,
+            urls=sent_urls,
+            failed=failed_urls,
+            method=method,
+        )
 
     def load(self):
         subs = pushi.Web.find()

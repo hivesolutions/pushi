@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Listing of the sockets of an app no longer fails under Python 3
 
 ## [0.7.2] - 2026-12-14
 
